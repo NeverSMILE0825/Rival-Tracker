@@ -12,7 +12,7 @@ import {
   saveSettings,
   saveTelegramChat,
 } from "./db.js";
-import { lookupLaunchMarket } from "./market.js";
+import { lookupLaunchMarket, lookupTradeCap } from "./market.js";
 import { renderAlertCard } from "./card.js";
 import { formatEth, formatKst, formatSwapAmount, nowSec, sleep } from "./util.js";
 
@@ -222,7 +222,18 @@ async function sendBuyerTrades(trades) {
   const chatIds = buyerDestinationChats(settings);
   if (!token || !chatIds.length || !trades?.length) return;
   const zone = buyerZone(settings);
+  const caps = new Map();
   for (const trade of trades) {
+    const address = String(trade.tokenAddress || "").toLowerCase();
+    if (address && !caps.has(address)) caps.set(address, lookupTradeCap(address));
+  }
+  const resolved = new Map();
+  await Promise.all([...caps.entries()].map(async ([address, pending]) => {
+    resolved.set(address, await pending);
+  }));
+  for (const trade of trades) {
+    const liveCap = resolved.get(String(trade.tokenAddress || "").toLowerCase());
+    if (liveCap > 0) trade.marketCap = liveCap;
     if (trade.buyerId && trade.tokenAddress) {
       trade.position = buyerTokenPosition(trade.buyerId, trade.tokenAddress, trade.txHash);
       trade.pairAddress = mainTokenPair(trade.tokenAddress);

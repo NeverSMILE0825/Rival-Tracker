@@ -3,6 +3,7 @@ import { getSettings } from "./db.js";
 import { decodeAbiString, isRetryableMessage, parseApiKeys, sleep } from "./util.js";
 
 const RPCS = ["https://ethereum.publicnode.com", "https://ethereum-rpc.publicnode.com"];
+const LIVE_RPCS = [...RPCS, "https://eth.drpc.org"];
 const ROUTESCAN = "https://api.routescan.io/v2/network/mainnet/evm/1/etherscan/api";
 const ETHERSCAN = "https://api.etherscan.io/v2/api";
 const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
@@ -241,9 +242,9 @@ export async function transactionLaunch(txHash) {
   return { createdAt, createdBlock, createdTx: hash.toLowerCase() };
 }
 
-async function liveRpc(method, params) {
+async function liveRpc(method, params, timeout = 4000) {
   let lastError;
-  for (const url of RPCS) {
+  for (const url of LIVE_RPCS) {
     try {
       const payload = await fetchJson(
         url,
@@ -252,7 +253,7 @@ async function liveRpc(method, params) {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
         },
-        4000,
+        timeout,
       );
       if (payload.error) throw new Error(payload.error.message || "RPC error");
       return payload.result;
@@ -270,7 +271,7 @@ export async function liveHeadBlock() {
 export async function liveGetBlock(number) {
   const block = Number(number);
   if (!Number.isFinite(block) || block < 0) return null;
-  return liveRpc("eth_getBlockByNumber", [`0x${block.toString(16)}`, true]);
+  return liveRpc("eth_getBlockByNumber", [`0x${block.toString(16)}`, true], 8000);
 }
 
 export async function codeAt(address, blockNumber) {
@@ -289,7 +290,7 @@ export async function liveReceipts(hashes) {
     params: [hash],
   }));
   let lastError;
-  for (const url of RPCS) {
+  for (const url of LIVE_RPCS) {
     try {
       const payload = await fetchJson(
         url,

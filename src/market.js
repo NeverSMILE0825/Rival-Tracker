@@ -241,6 +241,95 @@ async function rememberLaunchMarket(token, pairs) {
   });
 }
 
+const supplyCache = new Map();
+
+async function listedSupply(address) {
+  const key = String(address || "").toLowerCase();
+  const cached = supplyCache.get(key);
+  if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.value;
+  let value = 0;
+  try {
+    const response = await fetch(`https://www.dextools.io/shared/data/token?tokens=ether:${key}`, {
+      headers: { accept: "application/json", referer: "https://www.dextools.io/app/ether/pair-explorer" },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (response.ok) {
+      const body = await response.json();
+      const metrics = body?.data?.[0]?.metrics || {};
+      const total = Number(metrics.totalSupply);
+      const max = Number(metrics.maxSupply);
+      const circulating = Number(metrics.circulatingSupply);
+      value = total > 0 ? total : max > 0 ? max : circulating > 0 ? circulating : 0;
+    }
+  } catch (error) {
+    console.error("token supply", error.message);
+  }
+  supplyCache.set(key, { at: Date.now(), value });
+  return value;
+}
+
+function dexCap(pairs, token) {
+  const want = String(token || "").toLowerCase();
+  const rows = pairs.filter((pair) => String(pair.baseToken?.address || "").toLowerCase() === want);
+  rows.sort((a, b) => (Number(b.liquidity?.usd) || 0) - (Number(a.liquidity?.usd) || 0));
+  for (const row of rows) {
+    const cap = Number(row.marketCap) || Number(row.fdv);
+    if (cap > 0 && (Number(row.liquidity?.usd) || 0) > 0) return cap;
+  }
+  return 0;
+}
+
+function poolPrice(rows) {
+  const live = rows.filter((row) => row.price > 0 && row.liquidity > 0);
+  const v4 = live.filter((row) => row.v4);
+  if (v4.length) {
+    const choice = pickMainV4(v4.map((row) => ({
+      id: row.id,
+      liquidity: row.liquidity,
+      quote: quoteScore(row.quote),
+      tx: row.tx,
+      fee: row.fee,
+    })));
+    const winner = v4.find((row) => row.id === choice?.id) || v4[0];
+    return winner?.price || 0;
+  }
+  live.sort((a, b) => b.liquidity - a.liquidity);
+  return live[0]?.price || 0;
+}
+
+export async function lookupTradeCap(address) {
+  const token = String(address || "").toLowerCase();
+  if (!/^0x[a-f0-9]{40}$/.test(token)) return null;
+  try {
+    const response = await fetch(`https://api.dexscreener.com/tokens/v1/ethereum/${token}`, {
+      signal: AbortSignal.timeout(4000),
+    });
+    if (response.ok) {
+      const payload = await response.json();
+      const pairs = Array.isArray(payload) ? payload : payload.pairs || [];
+      const cap = dexCap(pairs, token);
+      if (cap > 0) return cap;
+    }
+  } catch (error) {
+    console.error("trade cap", error.message);
+  }
+  try {
+    const [pools, supply] = await Promise.all([
+      fetchAlikePools(token).catch(() => []),
+      listedSupply(token),
+    ]);
+    const price = poolPrice(pools);
+    if (price > 0 && supply > 0) return price * supply;
+  } catch (error) {
+    console.error("trade cap", error.message);
+  }
+  const stored = getToken(token);
+  const cap = Number(stored?.market_cap);
+  const age = nowSec() - (Number(stored?.market_at) || 0);
+  if (cap > 0 && age >= 0 && age < 10 * 60) return cap;
+  return null;
+}
+
 export async function lookupLaunchMarket(address) {
   const token = String(address || "").toLowerCase();
   const deadline = Date.now() + 20_000;
@@ -429,6 +518,10 @@ async function refreshMarketsNow(addresses, options = {}) {
       }
       const liquidity = Number(winner.liquidityUsd ?? 0);
       const peak = Math.max(previousPeak, liquidity);
+      if (!(Number(winner.marketCap) > 0) && Number(winner.priceUsd) > 0) {
+        const supply = await listedSupply(address);
+        if (supply > 0) winner.marketCap = Number(winner.priceUsd) * supply;
+      }
       updateTokenMarket(address, {
         pairAddress: winner.pairAddress || null,
         dex: winner.dex,

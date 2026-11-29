@@ -22,7 +22,6 @@ let poolActive = 0;
 let started = false;
 const launchWatchers = new Map();
 const freshFunded = new Map();
-const seenLaunchTx = new Set();
 let launchCursor = 0;
 let launchWatchersAt = 0;
 let launchTipLog = 0;
@@ -373,38 +372,28 @@ function publishChainLaunch({ address, meta, watcher, timestamp, blockNumber, ha
   console.error("launch tip", meta.symbol, address, `block ${blockNumber}`);
 }
 
-function looksLikeDeploy(tx) {
+function launchCandidate(tx) {
   if (!tx.to) return true;
   const input = String(tx.input || "0x").toLowerCase();
-  return input !== "0x" && input !== "0x0";
+  if (input === "0x" || input === "0x0") return false;
+  if (input.startsWith("0xa9059cbb") || input.startsWith("0x095ea7b3") || input.startsWith("0x23b872dd")) return false;
+  if (QUOTES.has(String(tx.to).toLowerCase())) return false;
+  return input.length >= 200;
 }
 
-async function inspectLaunchBatch(jobs) {
-  const pending = [];
-  for (const job of jobs) {
-    const hash = String(job.tx.hash || "").toLowerCase();
-    if (!hash || seenLaunchTx.has(hash) || !looksLikeDeploy(job.tx)) continue;
-    seenLaunchTx.add(hash);
-    pending.push({ ...job, hash });
-  }
-  if (seenLaunchTx.size > 8000) {
-    for (const item of seenLaunchTx) {
-      seenLaunchTx.delete(item);
-      if (seenLaunchTx.size <= 4000) break;
-    }
-  }
-  for (let index = 0; index < pending.length; index += 25) {
-    const slice = pending.slice(index, index + 25);
+async function inspectLaunchCandidates(jobs) {
+  for (let index = 0; index < jobs.length; index += 25) {
+    const slice = jobs.slice(index, index + 25);
     let receipts = new Map();
     try {
       receipts = await liveReceipts(slice.map((job) => job.hash));
     } catch (error) {
-      await sleep(400);
+      await sleep(300);
       try {
         receipts = await liveReceipts(slice.map((job) => job.hash));
       } catch (retryError) {
         console.error("launch receipts", retryError.message || error.message);
-        continue;
+        throw retryError;
       }
     }
     for (const job of slice) {
@@ -424,7 +413,14 @@ async function inspectLaunchBatch(jobs) {
         if (prior && prior !== "0x") continue;
         const meta = await readTokenMeta(address);
         if (!meta) continue;
-        publishChainLaunch({ address, meta, watcher: job.watcher, timestamp: job.timestamp, blockNumber: job.blockNumber, hash: job.hash });
+        publishChainLaunch({
+          address,
+          meta,
+          watcher: job.watcher,
+          timestamp: job.timestamp,
+          blockNumber: job.blockNumber,
+          hash: job.hash,
+        });
       }
     }
   }
@@ -433,16 +429,17 @@ async function inspectLaunchBatch(jobs) {
 async function pollLaunchBlocks() {
   refreshLaunchWatchers();
   const head = await liveHeadBlock();
-  if (!head) return;
+  if (!head) return false;
   if (!launchCursor) {
     const saved = Number(getSettings().launchSeenBlock) || 0;
-    launchCursor = saved > 0 && saved < head && head - saved <= 30 ? saved : Math.max(0, head - 1);
+    launchCursor = saved > 0 && saved < head && head - saved <= 75 ? saved : Math.max(0, head - 1);
   }
-  if (head - launchCursor > 30) launchCursor = head - 2;
+  if (head - launchCursor > 75) launchCursor = head - 75;
+  if (launchCursor >= head) return false;
   const end = Math.min(head, launchCursor + 3);
   for (let blockNumber = launchCursor + 1; blockNumber <= end; blockNumber += 1) {
     const block = await liveGetBlock(blockNumber);
-    if (!block?.transactions) return;
+    if (!block?.transactions) return false;
     const timestamp = Number(BigInt(block.timestamp || "0x0"));
     for (const tx of block.transactions) {
       const from = String(tx.from || "").toLowerCase();
@@ -453,9 +450,11 @@ async function pollLaunchBlocks() {
     for (const tx of block.transactions) {
       const from = String(tx.from || "").toLowerCase();
       const watcher = launchWatchers.get(from);
-      if (watcher) jobs.push({ tx, watcher, blockNumber, timestamp });
+      if (!watcher || !launchCandidate(tx)) continue;
+      const hash = String(tx.hash || "").toLowerCase();
+      if (hash) jobs.push({ hash, watcher, blockNumber, timestamp });
     }
-    if (jobs.length) void inspectLaunchBatch(jobs).catch((error) => console.error("launch tip", error.message));
+    if (jobs.length) await inspectLaunchCandidates(jobs);
     launchCursor = blockNumber;
     saveSettings({ launchSeenBlock: String(blockNumber) });
   }
@@ -463,6 +462,7 @@ async function pollLaunchBlocks() {
     launchTipLog = Date.now();
     console.error(`launch tip at block ${launchCursor.toLocaleString()} watching ${launchWatchers.size.toLocaleString()} wallets`);
   }
+  return end < head;
 }
 
 function startLaunchTip() {
@@ -475,12 +475,13 @@ function startLaunchTip() {
         await sleep(1000);
         continue;
       }
+      let more = false;
       try {
-        await pollLaunchBlocks();
+        more = await pollLaunchBlocks();
       } catch (error) {
         console.error("launch tip", error.message);
       }
-      await sleep(1200);
+      await sleep(more ? 200 : 800);
     }
   };
   loop();
