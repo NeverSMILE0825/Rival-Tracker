@@ -158,7 +158,7 @@ async function considerPool(pool, createdAt, siblings = []) {
   if (related.createdTx) {
     const chain = await Promise.race([
       transactionLaunch(related.createdTx).catch(() => null),
-      sleep(2500).then(() => null),
+      sleep(700).then(() => null),
     ]);
     if (chain?.createdAt) {
       launchedAt = chain.createdAt;
@@ -238,7 +238,7 @@ async function pollLivePairs() {
   const settings = getSettings();
   const since = Number(settings.fastSince) || nowSec();
   if (!settings.fastSince) saveSettings({ fastSince: String(since) });
-  const response = await fetchDextools("https://www.dextools.io/api/core/pool/listing/liveNew/latest?chain=ether&limit=40");
+  const response = await fetchDextools("https://www.dextools.io/api/core/pool/listing/liveNew/latest?chain=ether&limit=80");
   if (!response.ok) throw new Error("Dextools live pairs did not respond");
   const pools = response.json?.data?.pools || [];
   const pending = [];
@@ -299,9 +299,9 @@ function refreshLaunchWatchers() {
   launchWatchersAt = Date.now();
 }
 
-function noteDirectFunding(tx, rival, blockNumber, timestamp) {
+function noteWatchedFunding(tx, watcher, blockNumber, timestamp) {
   const to = String(tx.to || "").toLowerCase();
-  if (!/^0x[a-f0-9]{40}$/.test(to) || launchWatchers.get(to)?.kind === "rival") return;
+  if (!/^0x[a-f0-9]{40}$/.test(to) || launchWatchers.has(to)) return;
   let value = 0n;
   try {
     value = BigInt(tx.value || "0x0");
@@ -310,7 +310,7 @@ function noteDirectFunding(tx, rival, blockNumber, timestamp) {
   }
   const settings = getSettings();
   if (value < ethToWei(settings.minFundingEth || "0.01") || value > ethToWei(settings.maxFundingEth || "20")) return;
-  const row = { rival: rival.rival, competitorId: rival.competitorId, deployer: to, kind: "deployer" };
+  const row = { rival: watcher.rival, competitorId: watcher.competitorId, deployer: to, kind: "deployer" };
   launchWatchers.set(to, row);
   freshFunded.set(to, row);
   if (freshFunded.size > 2000) {
@@ -318,14 +318,14 @@ function noteDirectFunding(tx, rival, blockNumber, timestamp) {
     freshFunded.delete(oldest);
   }
   recordFunding({
-    competitorId: rival.competitorId,
+    competitorId: watcher.competitorId,
     deployer: to,
-    funder: rival.deployer,
+    funder: watcher.deployer,
     txHash: String(tx.hash || "").toLowerCase(),
     blockNumber,
     timestamp,
     valueWei: value.toString(),
-    kind: "direct",
+    kind: watcher.kind === "rival" ? "direct" : "forward",
   });
 }
 
@@ -427,16 +427,19 @@ async function inspectLaunchCandidates(jobs) {
 }
 
 async function pollLaunchBlocks() {
-  refreshLaunchWatchers();
   const head = await liveHeadBlock();
   if (!head) return false;
   if (!launchCursor) {
     const saved = Number(getSettings().launchSeenBlock) || 0;
-    launchCursor = saved > 0 && saved < head && head - saved <= 75 ? saved : Math.max(0, head - 1);
+    launchCursor = saved > 0 && saved < head && head - saved <= 8 ? saved : Math.max(0, head - 4);
   }
-  if (head - launchCursor > 75) launchCursor = head - 75;
+  if (head - launchCursor > 8) {
+    launchCursor = head - 4;
+    saveSettings({ launchSeenBlock: String(launchCursor) });
+  }
+  if (!launchWatchers.size || head - launchCursor <= 2) refreshLaunchWatchers();
   if (launchCursor >= head) return false;
-  const end = Math.min(head, launchCursor + 3);
+  const end = Math.min(head, launchCursor + (head - launchCursor > 2 ? 4 : 2));
   for (let blockNumber = launchCursor + 1; blockNumber <= end; blockNumber += 1) {
     const block = await liveGetBlock(blockNumber);
     if (!block?.transactions) return false;
@@ -444,7 +447,7 @@ async function pollLaunchBlocks() {
     for (const tx of block.transactions) {
       const from = String(tx.from || "").toLowerCase();
       const watcher = launchWatchers.get(from);
-      if (watcher?.kind === "rival") noteDirectFunding(tx, watcher, blockNumber, timestamp);
+      if (watcher) noteWatchedFunding(tx, watcher, blockNumber, timestamp);
     }
     const jobs = [];
     for (const tx of block.transactions) {
@@ -481,7 +484,7 @@ function startLaunchTip() {
       } catch (error) {
         console.error("launch tip", error.message);
       }
-      await sleep(more ? 200 : 800);
+      await sleep(more ? 100 : 400);
     }
   };
   loop();
@@ -506,7 +509,7 @@ export function startFastWatch() {
       }
       const spent = Date.now() - startedAt;
       if (spent > 2500) console.error(`fast pair list took ${Math.round(spent / 1000)}s`);
-      await sleep(Math.max(200, 2000 - spent));
+      await sleep(Math.max(200, 1200 - spent));
     }
   };
   loop();

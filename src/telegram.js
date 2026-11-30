@@ -63,10 +63,10 @@ export async function notifyLaunch(launch) {
         createdLabel: eventStamp(when),
         rank: market?.rank,
       }).catch(() => null),
-      1200,
+      2200,
     );
     await sendTelegram(text, {
-      photo: photoBuffer ? market?.imageUrl || "" : "",
+      photo: market?.imageUrl || market?.logoUrl || logoUrl(launch.address),
       photoBuffer,
       buttons: linkButtons(links),
     });
@@ -128,7 +128,7 @@ export async function notifyPaid(payment) {
       symbol: payment.symbol,
       name: payment.name,
       bannerUrl: looked?.imageUrl || payment.banner_url || "",
-      logoUrl: logoUrl(payment.token_address),
+      logoUrl: looked?.logoUrl || logoUrl(payment.token_address),
       marketCap: looked?.marketCap ?? payment.market_cap,
       liquidityUsd: looked?.liquidityUsd ?? payment.liquidity_usd,
       volume24h: looked?.volume24h ?? payment.volume_24h,
@@ -137,9 +137,9 @@ export async function notifyPaid(payment) {
       createdLabel: eventStamp(when),
       rank: payment.rank,
     }).catch(() => null),
-    1200,
+    2200,
   );
-  const photo = photoBuffer ? looked?.imageUrl || payment.banner_url || "" : "";
+  const photo = looked?.imageUrl || payment.banner_url || looked?.logoUrl || logoUrl(payment.token_address);
   await sendTelegram(text, { photo, photoBuffer, buttons: linkButtons(links) });
   return true;
 }

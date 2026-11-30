@@ -89,7 +89,7 @@ async function square(url, size) {
 async function loadBytes(url) {
   if (!/^https?:\/\//i.test(String(url || ""))) return null;
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    const response = await fetch(url, { signal: AbortSignal.timeout(700) });
     if (!response.ok) return null;
     const type = response.headers.get("content-type") || "";
     if (!type.startsWith("image/")) return null;
