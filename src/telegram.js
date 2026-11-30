@@ -250,36 +250,6 @@ function replyMap(address) {
   return map;
 }
 
-export function noteBuyerOnLaunch(trades) {
-  if (getSettings().telegramAlerts !== "1") return;
-  const grouped = new Map();
-  for (const trade of trades || []) {
-    const when = Number(trade.timestamp) || 0;
-    if (!when || nowSec() - when > 10 * 60) continue;
-    const address = String(trade.tokenAddress || "").toLowerCase();
-    if (!address) continue;
-    if (!grouped.has(address)) grouped.set(address, []);
-    grouped.get(address).push(trade);
-  }
-  for (const [address, rows] of grouped) {
-    if (!launchAlertMessages(address).length) continue;
-    const launched = Number(getToken(address)?.created_at) || 0;
-    const shown = rows.slice(0, 8);
-    const lines = shown.map((trade) => {
-      const when = Number(trade.timestamp) || 0;
-      const gap = launched ? Math.max(0, when - launched) : 0;
-      const side = trade.side === "sell" ? "sold" : "bought";
-      const who = trade.buyerLabel || "A watched buyer";
-      return `👁 <b>${esc(who)}</b> ${side}${gap ? ` · ${esc(spanPhrase(gap))} after launch` : ""}`;
-    });
-    if (rows.length > shown.length) lines.push(`+${rows.length - shown.length} more`);
-    sendTelegram(lines.join("\n"), {
-      replyTo: replyMap(address),
-      buttons: { inline_keyboard: [] },
-    }).catch((error) => console.error("launch buyer", error.message));
-  }
-}
-
 let inboxStarted = false;
 
 export function notifyBuyerTrades(trades) {
@@ -681,16 +651,6 @@ function caption(info) {
 function eventStamp(unix) {
   if (!unix) return "";
   return `${formatKst(unix, -5)} UTC-5`;
-}
-
-function spanPhrase(seconds) {
-  const value = Math.max(0, Math.floor(Number(seconds) || 0));
-  if (value < 60) return `${value}s`;
-  const minutes = Math.floor(value / 60);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  const mins = minutes % 60;
-  return mins ? `${hours}h ${mins}m` : `${hours}h`;
 }
 
 function lagLabel(eventUnix, detectedUnix) {
