@@ -35,6 +35,7 @@ const state = {
   walletFilter: { side: "all", minEth: "", maxEth: "", start: "", end: "", query: "" },
   walletPicker: null,
   timeChart: null,
+  listPage: null,
 };
 
 const TITLES = {
@@ -246,6 +247,7 @@ async function load(options = {}) {
   state.forceView = Boolean(options.fresh);
   paint();
   state.forceView = false;
+  if (usesServerPage()) scheduleListLoad();
 }
 
 function scanning() {
@@ -440,8 +442,8 @@ function paintView() {
     state.trends?.at || 0,
     state.buyerFilter,
     (state.data.buyers || []).map((buyer) => `${buyer.id}:${buyer.label}:${buyer.address}`).join(","),
-    state.data.buyerTrades?.[0]?.id || 0,
-    (state.data.buyerTrades || []).length,
+    state.listPage?.key || "",
+    state.listPage?.total || 0,
     (state.data.telegramChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
   ].join("|");
   const y = window.scrollY;
@@ -449,6 +451,7 @@ function paintView() {
   if (!state.forceView && previous === key && Date.now() - Number(view.dataset.at || 0) < 8000) return;
   view.dataset.key = key;
   view.dataset.at = String(Date.now());
+  if (usesServerPage() && serverPageKey() !== state.listPage?.key) scheduleListLoad();
   view.innerHTML = html;
   window.scrollTo(0, y);
   const nextScroller = view.querySelector(".table-scroll");
@@ -546,8 +549,87 @@ function rivalOptions() {
     .join("")}`;
 }
 
+function usesServerPage() {
+  return state.route === "buyers" || state.route === "waiting";
+}
+
+function serverPageKey() {
+  const sort = state.sort[state.route] || {};
+  return [
+    state.route,
+    state.pages[state.route] || 1,
+    state.pageSize,
+    state.query.trim(),
+    state.buyerFilter,
+    state.walletStatus,
+    state.rival,
+    sort.key || "",
+    sort.dir || "",
+  ].join("|");
+}
+
+function currentList() {
+  const page = state.listPage;
+  if (page?.route === state.route && page.key === serverPageKey()) {
+    return { rows: page.rows, total: page.total, loading: false };
+  }
+  return { rows: [], total: 0, loading: true };
+}
+
+let listLoad = 0;
+let listTimer = 0;
+
+function scheduleListLoad() {
+  if (!usesServerPage()) return;
+  clearTimeout(listTimer);
+  listTimer = setTimeout(() => loadListPage(), 160);
+}
+
+async function loadListPage() {
+  if (!usesServerPage()) return;
+  const key = serverPageKey();
+  const route = state.route;
+  const token = ++listLoad;
+  const page = Math.max(1, state.pages[route] || 1);
+  const offset = (page - 1) * state.pageSize;
+  try {
+    const params = new URLSearchParams({ limit: String(state.pageSize), offset: String(offset), q: state.query.trim() });
+    let rows = [];
+    let total = 0;
+    if (route === "buyers") {
+      const sort = state.sort.buyers || { key: "time", dir: "desc" };
+      params.set("sort", sort.key || "time");
+      params.set("dir", sort.dir || "desc");
+      if (state.buyerFilter && state.buyerFilter !== "all") params.set("buyer", state.buyerFilter);
+      const body = await api(`/api/buyer-trades/page?${params}`);
+      rows = body.trades || [];
+      total = Number(body.total) || 0;
+    } else {
+      params.set("status", state.walletStatus || "waiting");
+      if (state.rival && state.rival !== "all") params.set("rival", state.rival);
+      const body = await api(`/api/deployers?${params}`);
+      rows = body.deployers || [];
+      total = Number(body.total) || 0;
+    }
+    if (token !== listLoad || serverPageKey() !== key) return;
+    const pages = Math.max(1, Math.ceil(total / state.pageSize) || 1);
+    if (page > pages) {
+      state.pages[route] = pages;
+      scheduleListLoad();
+      return;
+    }
+    state.listPage = { key, route, rows, total };
+  } catch (error) {
+    if (token !== listLoad || serverPageKey() !== key) return;
+    state.listPage = { key, route, rows: [], total: 0, error: error.message };
+  }
+  state.forceView = true;
+  paint();
+  state.forceView = false;
+}
+
 function viewWallets() {
-  const rows = filteredWallets();
+  const listed = currentList();
   return `
     <div class="toolbar">
       <div class="chips">
@@ -561,10 +643,11 @@ function viewWallets() {
     </div>
     ${dataTable(
       ["Status", "Wallet", "Rival", "Funded", "Balance", `When (${zoneLabel()})`, "Age", ""],
-      rows,
+      listed.rows,
       walletRow,
-      "Nothing in this view",
-      "Change the filter, or scan a rival to find funded wallets.",
+      listed.loading ? "Loading wallets" : "Nothing in this view",
+      listed.loading ? "Reading every funded wallet." : "Change the filter, or scan a rival to find funded wallets.",
+      listed.total,
     )}`;
 }
 
@@ -920,9 +1003,9 @@ function sortTokenRows(rows) {
   return [...rows].sort((a, b) => compareSort(sortValue(a, sort.key), sortValue(b, sort.key), factor));
 }
 
-function dataTable(columns, rows, render, emptyTitle, emptyBody) {
+function dataTable(columns, rows, render, emptyTitle, emptyBody, total = null) {
   const defs = columns.map((column) => (typeof column === "string" ? { label: column } : column));
-  const page = paged(rows);
+  const page = total == null ? paged(rows) : serverPaged(rows, total);
   if (!page.count) {
     return `<div class="table-panel">
       <div class="table-scroll"><table><thead><tr>${defs.map(headerCell).join("")}</tr></thead></table></div>
@@ -947,6 +1030,14 @@ function headerCell(column) {
   const mark = active ? (sort.dir === "asc" ? "↑" : "↓") : "";
   const align = column.align === "right" ? "num" : "";
   return `<th class="${align}"><button type="button" class="sort ${active ? "on" : ""}" data-act="sort" data-key="${esc(column.key)}" data-type="${esc(column.type || "text")}">${esc(column.label)}${mark ? `<span>${mark}</span>` : ""}</button></th>`;
+}
+
+function serverPaged(rows, total) {
+  const size = state.pageSize;
+  const page = Math.max(1, state.pages[state.route] || 1);
+  const pages = Math.max(page, Math.ceil(Number(total) / size) || 1);
+  const start = (page - 1) * size;
+  return { rows, page, pages, start, count: Number(total) || 0, size };
 }
 
 function paged(rows) {
@@ -1118,38 +1209,24 @@ function viewBuyers() {
         { label: "Buyer", key: "buyer", type: "text" },
         { label: "Transaction", key: "tx", type: "text" },
       ],
-      sortBuyerTrades(filteredBuyerTrades()),
+      listedBuyerRows(),
       buyerTradeRow,
-      "No trades yet",
-      "Buys and sells of rival tokens show up here as new blocks arrive.",
+      listedBuyerLoading() ? "Loading trades" : "No trades yet",
+      listedBuyerLoading() ? "Reading every buy and sell." : "Buys and sells of rival tokens show up here as new blocks arrive.",
+      listedBuyerTotal(),
     )}`;
 }
 
-function filteredBuyerTrades() {
-  const query = state.query.trim().toLowerCase();
-  return (state.data.buyerTrades || []).filter((trade) => {
-    if (state.buyerFilter !== "all" && String(trade.buyer_id) !== String(state.buyerFilter)) return false;
-    if (!query) return true;
-    const blob = `${trade.token_symbol || ""} ${trade.token_name || ""} ${trade.token_address} ${trade.buyer_label || ""} ${trade.buyer_address} ${trade.tx_hash} ${trade.side}`.toLowerCase();
-    return blob.includes(query);
-  });
+function listedBuyerRows() {
+  return currentList().rows;
 }
 
-function buyerTradeSortValue(row, key) {
-  if (key === "time") return numberOrNull(row.timestamp);
-  if (key === "type") return row.side || "";
-  if (key === "mcap") return numberOrNull(row.market_cap);
-  if (key === "amount") return numberOrNull(row.amount);
-  if (key === "token") return row.token_symbol || row.token_name || "";
-  if (key === "buyer") return row.buyer_label || row.buyer_address || "";
-  if (key === "tx") return row.tx_hash || "";
-  return "";
+function listedBuyerTotal() {
+  return currentList().total;
 }
 
-function sortBuyerTrades(rows) {
-  const sort = state.sort.buyers || { key: "time", dir: "desc" };
-  const factor = sort.dir === "asc" ? 1 : -1;
-  return [...rows].sort((a, b) => compareSort(buyerTradeSortValue(a, sort.key), buyerTradeSortValue(b, sort.key), factor));
+function listedBuyerLoading() {
+  return currentList().loading;
 }
 
 function buyerTradeRow(trade) {
@@ -3952,6 +4029,12 @@ function onChartHover(event) {
   showChartTip(chartTipHtml(row), point);
 }
 
+function findDeployer(address) {
+  const wanted = String(address || "").toLowerCase();
+  const fromPage = state.listPage?.route === "waiting" ? state.listPage.rows : [];
+  return [...fromPage, ...(state.data?.deployers || [])].find((item) => String(item.address || "").toLowerCase() === wanted);
+}
+
 function paintDrawer() {
   let root = document.getElementById("drawer-root");
   if (!state.drawer) {
@@ -3964,14 +4047,14 @@ function paintDrawer() {
     document.body.appendChild(root);
   }
   const payload = state.drawer.type === "wallet"
-    ? state.data.deployers.find((item) => item.address === state.drawer.address)
+    ? findDeployer(state.drawer.address)
     : state.data.tokens.find((item) => item.address === state.drawer.address);
   const signature = JSON.stringify(state.drawer) + JSON.stringify(payload || null);
   if (root.dataset.sig === signature) return;
   root.dataset.sig = signature;
   const drawer = state.drawer;
   if (drawer.type === "wallet") {
-    const wallet = state.data.deployers.find((item) => item.address === drawer.address);
+    const wallet = findDeployer(drawer.address);
     if (!wallet) return;
     const funding = wallet.fundings[0];
     root.innerHTML = `<div class="drawer-back"><aside class="drawer">

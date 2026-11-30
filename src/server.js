@@ -11,6 +11,8 @@ import {
   getCompetitor,
   listBuyerTradesByBuyer,
   listBuyerTradesInRange,
+  pageBuyerTrades,
+  pageDeployers,
   getSettings,
   listCompetitors,
   listTokenAddresses,
@@ -82,6 +84,15 @@ app.get("/api/head", async (_req, res) => {
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
+});
+
+app.get("/api/deployers", (req, res) => {
+  const status = ["waiting", "queued", "drained", "launched"].includes(req.query.status) ? req.query.status : "";
+  const rival = Number(req.query.rival);
+  const rivalId = Number.isInteger(rival) && rival > 0 ? rival : 0;
+  const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+  const offset = Math.max(0, Number(req.query.offset) || 0);
+  res.json(pageDeployers({ status, rivalId, query: String(req.query.q || "").slice(0, 80), limit, offset }));
 });
 
 app.get("/api/deployers/:address", (req, res) => {
@@ -174,6 +185,17 @@ app.patch("/api/buyers/:id", (req, res) => {
     }
     res.status(500).json({ error: error.message });
   }
+});
+
+app.get("/api/buyer-trades/page", (req, res) => {
+  const buyer = Number(req.query.buyer);
+  const buyerId = Number.isInteger(buyer) && buyer > 0 ? buyer : 0;
+  if (buyerId && !getBuyer(buyerId)) return res.status(404).json({ error: "Buyer not found." });
+  const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+  const offset = Math.max(0, Number(req.query.offset) || 0);
+  const sort = String(req.query.sort || "time");
+  const dir = req.query.dir === "asc" ? "asc" : "desc";
+  res.json(pageBuyerTrades({ buyerId, query: String(req.query.q || "").slice(0, 80), sort, dir, limit, offset }));
 });
 
 app.get("/api/buyer-trades", (req, res) => {

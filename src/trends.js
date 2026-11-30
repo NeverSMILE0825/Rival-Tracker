@@ -125,7 +125,6 @@ export function trendBoard(windowId) {
       latest: group.latest,
       pairs: group.pairs
         .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0))
-        .slice(0, 80)
         .map((pair) => ({
           pair: pair.pair,
           token: pair.token,

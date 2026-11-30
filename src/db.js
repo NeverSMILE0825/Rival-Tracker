@@ -436,6 +436,49 @@ export function listBuyerTrades(limit = 1000) {
   return db.prepare(`${BUYER_TRADE_SELECT} ORDER BY t.timestamp DESC, t.id DESC LIMIT ?`).all(limit);
 }
 
+const BUYER_TRADE_SORT = {
+  time: "t.timestamp",
+  type: "t.side",
+  mcap: "t.market_cap",
+  amount: "t.amount",
+  token: "IFNULL(k.symbol, k.name)",
+  buyer: "IFNULL(b.label, b.address)",
+  tx: "t.tx_hash",
+};
+
+function buyerTradeFilter({ buyerId = 0, query = "" } = {}) {
+  const where = [];
+  const params = [];
+  if (buyerId) {
+    where.push("t.buyer_id = ?");
+    params.push(Number(buyerId));
+  }
+  const text = String(query || "").trim().toLowerCase();
+  if (text) {
+    where.push(`(
+      LOWER(IFNULL(k.symbol, '')) LIKE ? OR LOWER(IFNULL(k.name, '')) LIKE ?
+      OR LOWER(t.token_address) LIKE ? OR LOWER(IFNULL(b.label, '')) LIKE ?
+      OR LOWER(b.address) LIKE ? OR LOWER(t.tx_hash) LIKE ? OR LOWER(t.side) LIKE ?
+    )`);
+    const like = `%${text}%`;
+    params.push(like, like, like, like, like, like, like);
+  }
+  return { where: where.length ? `WHERE ${where.join(" AND ")}` : "", params };
+}
+
+export function pageBuyerTrades({ buyerId = 0, query = "", sort = "time", dir = "desc", limit = 50, offset = 0 } = {}) {
+  const { where, params } = buyerTradeFilter({ buyerId, query });
+  const column = BUYER_TRADE_SORT[sort] || BUYER_TRADE_SORT.time;
+  const direction = dir === "asc" ? "ASC" : "DESC";
+  const total = Number(
+    db.prepare(`SELECT COUNT(*) AS n FROM buyer_trades t JOIN buyers b ON b.id = t.buyer_id LEFT JOIN tokens k ON k.address = t.token_address ${where}`).get(...params).n,
+  );
+  const trades = db
+    .prepare(`${BUYER_TRADE_SELECT} ${where} ORDER BY ${column} ${direction}, t.id ${direction} LIMIT ? OFFSET ?`)
+    .all(...params, limit, offset);
+  return { total, trades };
+}
+
 export function listBuyerTradesByBuyer(buyerId) {
   return db.prepare(`${BUYER_TRADE_SELECT} WHERE t.buyer_id = ? ORDER BY t.timestamp ASC, t.id ASC`).all(buyerId);
 }
@@ -841,6 +884,41 @@ export function countQueued(competitorId) {
       )
       .get(competitorId).n,
   );
+}
+
+export function pageDeployers({ status = "", rivalId = 0, query = "", limit = 50, offset = 0 } = {}) {
+  const where = ["d.status != 'ignored'"];
+  const params = [];
+  if (status) {
+    where.push("d.status = ?");
+    params.push(status);
+  }
+  if (rivalId) {
+    where.push("d.address IN (SELECT deployer FROM fundings WHERE competitor_id = ?)");
+    params.push(Number(rivalId));
+  }
+  const text = String(query || "").trim().toLowerCase();
+  if (text) {
+    where.push(`(
+      LOWER(d.address) LIKE ?
+      OR d.address IN (
+        SELECT f.deployer FROM fundings f JOIN competitors c ON c.id = f.competitor_id
+        WHERE LOWER(IFNULL(c.label, '')) LIKE ? OR LOWER(c.address) LIKE ?
+      )
+    )`);
+    const like = `%${text}%`;
+    params.push(like, like, like);
+  }
+  const whereSql = where.join(" AND ");
+  const total = Number(db.prepare(`SELECT COUNT(*) AS n FROM deployers d WHERE ${whereSql}`).get(...params).n);
+  const rows = db
+    .prepare(`SELECT * FROM deployers d WHERE ${whereSql} ORDER BY d.first_funded_at DESC LIMIT ? OFFSET ?`)
+    .all(...params, limit, offset);
+  const fundingByDeployer = fundingsFor(rows.map((row) => row.address));
+  return {
+    total,
+    deployers: rows.map((deployer) => ({ ...deployer, fundings: fundingByDeployer.get(deployer.address) || [] })),
+  };
 }
 
 export function listLiveDeployers() {
@@ -1561,9 +1639,7 @@ export function snapshot() {
        LIMIT 2000`,
     )
     .all();
-  const tokenRows = db
-    .prepare("SELECT * FROM tokens ORDER BY COALESCE(pair_created_at, created_at) DESC LIMIT 2000")
-    .all();
+  const tokenRows = db.prepare("SELECT * FROM tokens ORDER BY COALESCE(pair_created_at, created_at) DESC").all();
   const fundingByDeployer = fundingsFor([
     ...deployerRows.map((deployer) => deployer.address),
     ...tokenRows.map((token) => token.deployer),
@@ -1621,7 +1697,7 @@ export function snapshot() {
   return {
     competitors,
     buyers: listBuyers(),
-    buyerTrades: listBuyerTrades(),
+    buyerTradeCount: Number(db.prepare("SELECT COUNT(*) AS n FROM buyer_trades").get().n),
     deployers,
     tokens,
     events,
