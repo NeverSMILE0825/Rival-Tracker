@@ -290,6 +290,8 @@ td.paid-cell { white-space: nowrap; }
 .time-plot { display: block; }
 .time-bar.buy { fill: #3dd68c; }
 .time-bar.sell { fill: #ff5d73; }
+.time-bar.token { fill: #d6f25c; }
+.wallet-dot.token { background: #d6f25c; }
 .time-slot { cursor: pointer; }
 .tick-row { display: flex; gap: 6px; }
 .tick-row input { width: 64px; }

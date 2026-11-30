@@ -543,9 +543,9 @@ function tokenLine(token) {
   </button>`;
 }
 
-function rivalOptions() {
-  return `<option value="all">All rivals</option>${state.data.competitors
-    .map((rival) => `<option value="${rival.id}" ${String(state.rival) === String(rival.id) ? "selected" : ""}>${esc(rival.label)}</option>`)
+function rivalOptions(selected = state.rival) {
+  return `<option value="all" ${selected === "all" || selected == null || selected === "" ? "selected" : ""}>All rivals</option>${state.data.competitors
+    .map((rival) => `<option value="${rival.id}" ${String(selected) === String(rival.id) ? "selected" : ""}>${esc(rival.label)}</option>`)
     .join("")}`;
 }
 
@@ -682,6 +682,7 @@ function viewTokens() {
         ${chip("tokenStatus", "unlisted", `No pool ${state.data.counts.unlisted}`)}
       </div>
       <select class="search" data-act="rival" style="width:180px">${rivalOptions()}</select>
+      <button class="btn" data-act="token-chart">Time Chart</button>
       <input class="search" data-act="query" placeholder="Search name, symbol, address" value="${esc(state.query)}" />
       <label class="check"><input type="checkbox" data-act="paid-only" ${state.paidOnly ? "checked" : ""}/> Paid tokens</label>
       <label class="check table-check"><input type="checkbox" data-act="main-v4" ${state.mainV4 ? "checked" : ""}/> Show main pair in V4</label>
@@ -3289,6 +3290,24 @@ function paintWalletChart() {
   placeOpenPicker();
 }
 
+function emptyTokenChart() {
+  const end = Math.floor(Date.now() / 1000);
+  return {
+    kind: "tokens",
+    rival: state.rival || "all",
+    status: state.tokenStatus || "all",
+    tick: "1",
+    tickUnit: "h",
+    zone: 9,
+    start: end - 24 * 3600,
+    end,
+    trades: [],
+    loading: false,
+    error: "",
+    picker: null,
+  };
+}
+
 function emptyTimeChart() {
   const end = Math.floor(Date.now() / 1000);
   return {
@@ -3360,7 +3379,16 @@ function timeBuckets(chart) {
     sells: 0,
     buyEth: 0,
     sellEth: 0,
+    tokens: 0,
   }));
+  if (chart.kind === "tokens") {
+    for (const time of tokenLaunchTimes(chart)) {
+      if (time < start || time > end) continue;
+      const bucket = buckets[Math.floor((time - first) / step)];
+      if (bucket) bucket.tokens += 1;
+    }
+    return { buckets, step };
+  }
   for (const trade of chart.trades || []) {
     const time = Number(trade.timestamp) || 0;
     if (time < start || time > end) continue;
@@ -3379,6 +3407,29 @@ function timeBuckets(chart) {
   return { buckets, step };
 }
 
+function tokenLaunchTimes(chart) {
+  const rival = chart.rival && chart.rival !== "all" ? String(chart.rival) : "";
+  const status = chart.status && chart.status !== "all" ? chart.status : "";
+  const times = [];
+  for (const token of state.data?.tokens || []) {
+    if (status && token.status !== status) continue;
+    if (rival && !(token.fundings || []).some((funding) => String(funding.competitor_id) === rival)) continue;
+    const time = Number(launchedAt(token)) || 0;
+    if (time > 0) times.push(time);
+  }
+  return times;
+}
+
+function tokenStatusOptions(selected) {
+  return [
+    ["all", "All"],
+    ["live", "Live"],
+    ["thin", "Thin"],
+    ["rugged", "Rugged"],
+    ["unlisted", "No pool"],
+  ].map(([value, label]) => `<option value="${value}" ${selected === value ? "selected" : ""}>${label}</option>`).join("");
+}
+
 function timeValue(bucket, axis, side) {
   if (axis === "amount") return side === "sell" ? bucket.sellEth : bucket.buyEth;
   return side === "sell" ? bucket.sells : bucket.buys;
@@ -3394,22 +3445,23 @@ function timeChartSvg(chart) {
   const height = 460;
   const pad = { l: 78, r: 24, t: 16, b: 56 };
   const built = timeBuckets(chart);
+  const tokens = chart.kind === "tokens";
   if (chart.loading) return "";
   if (chart.error || built.error || !built.buckets.length) {
-    return `<svg class="time-plot" viewBox="0 0 ${width} ${height}" role="img"><text x="${width / 2}" y="${height / 2}" text-anchor="middle" class="chart-label">${esc(chart.error || built.error || "No trades in this range")}</text></svg>`;
+    return `<svg class="time-plot" viewBox="0 0 ${width} ${height}" role="img"><text x="${width / 2}" y="${height / 2}" text-anchor="middle" class="chart-label">${esc(chart.error || built.error || (tokens ? "No tokens in this range" : "No trades in this range"))}</text></svg>`;
   }
   const amount = chart.axis === "amount";
   const buckets = built.buckets;
   let maxY = 1;
   for (const bucket of buckets) {
-    maxY = Math.max(maxY, timeValue(bucket, chart.axis, "buy"), timeValue(bucket, chart.axis, "sell"));
+    maxY = Math.max(maxY, tokens ? bucket.tokens : timeValue(bucket, chart.axis, "buy"), tokens ? 0 : timeValue(bucket, chart.axis, "sell"));
   }
   maxY *= 1.08;
   const plotW = width - pad.l - pad.r;
   const plotH = height - pad.t - pad.b;
   const slot = plotW / buckets.length;
   const gap = Math.min(8, slot * 0.22);
-  const barW = Math.max(1.2, (slot - gap) / 2);
+  const barW = tokens ? Math.max(1.2, slot - gap) : Math.max(1.2, (slot - gap) / 2);
   const yOf = (value) => pad.t + (1 - value / maxY) * plotH;
   const base = height - pad.b;
   const grid = [];
@@ -3418,27 +3470,27 @@ function timeChartSvg(chart) {
     const value = (maxY * step) / 4;
     const y = yOf(value);
     grid.push(`<line x1="${pad.l}" y1="${y}" x2="${width - pad.r}" y2="${y}" class="chart-grid"/>`);
-    yLabels.push(`<text x="${pad.l - 8}" y="${y + 4}" text-anchor="end" class="chart-label">${esc(timeYLabel(value, amount))}</text>`);
+    yLabels.push(`<text x="${pad.l - 8}" y="${y + 4}" text-anchor="end" class="chart-label">${esc(timeYLabel(value, tokens ? false : amount))}</text>`);
   }
   const labelEvery = Math.max(1, Math.ceil(buckets.length / 8));
   const marks = buckets.map((bucket, index) => {
     const x = pad.l + index * slot + gap / 2;
-    const buy = timeValue(bucket, chart.axis, "buy");
-    const sell = timeValue(bucket, chart.axis, "sell");
+    const buy = tokens ? bucket.tokens : timeValue(bucket, chart.axis, "buy");
+    const sell = tokens ? 0 : timeValue(bucket, chart.axis, "sell");
     const buyH = (buy / maxY) * plotH;
     const sellH = (sell / maxY) * plotH;
     const label = index % labelEvery === 0
-      ? `<text x="${x + barW}" y="${base + 18}" text-anchor="middle" class="chart-label">${esc(walletTimeLabel(bucket.start, built.step * labelEvery, chartOffset(chart)))}</text>`
+      ? `<text x="${x + (tokens ? barW / 2 : barW)}" y="${base + 18}" text-anchor="middle" class="chart-label">${esc(walletTimeLabel(bucket.start, built.step * labelEvery, chartOffset(chart)))}</text>`
       : "";
     return `<g class="time-slot" data-index="${index}">
       <rect x="${pad.l + index * slot}" y="${pad.t}" width="${slot}" height="${plotH}" fill="transparent"/>
-      ${buy > 0 ? `<rect class="time-bar buy" x="${x}" y="${base - buyH}" width="${barW}" height="${buyH}" rx="2"/>` : ""}
+      ${buy > 0 ? `<rect class="time-bar ${tokens ? "token" : "buy"}" x="${x}" y="${base - buyH}" width="${barW}" height="${buyH}" rx="2"/>` : ""}
       ${sell > 0 ? `<rect class="time-bar sell" x="${x + barW}" y="${base - sellH}" width="${barW}" height="${sellH}" rx="2"/>` : ""}
       ${label}
     </g>`;
   }).join("");
-  const axisName = amount ? "Amount (ETH)" : "Count";
-  return `<svg class="time-plot" viewBox="0 0 ${width} ${height}" role="img" aria-label="Buy and sell distribution">
+  const axisName = tokens ? "Token count" : amount ? "Amount (ETH)" : "Count";
+  return `<svg class="time-plot" viewBox="0 0 ${width} ${height}" role="img" aria-label="${tokens ? "Token launch distribution" : "Buy and sell distribution"}">
     ${grid.join("")}
     ${yLabels.join("")}
     ${marks}
@@ -3457,6 +3509,13 @@ function timeTickLabel(chart) {
 
 function timeTipHtml(bucket, chart) {
   const end = bucket.start + timeTickSeconds(chart);
+  if (chart.kind === "tokens") {
+    const count = bucket.tokens || 0;
+    return `<div class="chart-tip-kicker">Time chart</div>
+      <div class="chart-tip-title"><b>${esc(formatExact(bucket.start, chartOffset(chart)))}</b></div>
+      <p class="chart-tip-name">${esc(formatExact(end, chartOffset(chart)))} ${esc(chartZoneLabel(chart))}</p>
+      <dl><dt>Tokens</dt><dd>${count.toLocaleString()}</dd></dl>`;
+  }
   return `<div class="chart-tip-kicker">Time chart</div>
     <div class="chart-tip-title"><b>${esc(formatExact(bucket.start, chartOffset(chart)))}</b></div>
     <p class="chart-tip-name">${esc(formatExact(end, chartOffset(chart)))} ${esc(chartZoneLabel(chart))}</p>
@@ -3513,8 +3572,12 @@ function timeWhen(key, label) {
 function timeChartSignature() {
   const chart = state.timeChart;
   if (!chart) return "";
+  const counts = state.data?.counts || {};
   return JSON.stringify({
+    kind: chart.kind || "trades",
     buyer: chart.buyer,
+    rival: chart.rival,
+    status: chart.status,
     axis: chart.axis,
     tick: chart.tick,
     tickUnit: chart.tickUnit,
@@ -3525,6 +3588,7 @@ function timeChartSignature() {
     loading: chart.loading,
     error: chart.error || "",
     count: (chart.trades || []).length,
+    listed: chart.kind === "tokens" ? `${counts.tokens || 0}:${counts.live || 0}:${counts.thin || 0}:${counts.rugged || 0}:${counts.unlisted || 0}` : "",
     truncated: chart.truncated,
     picker: chart.picker ? { key: chart.picker.key, month: chart.picker.month } : null,
   });
@@ -3600,7 +3664,32 @@ function timeHotList(hours, mode, side) {
   return `<ol>${ranked.map((row, index) => `<li><b>${index + 1}</b><span>${esc(timeHotText(row, mode, side))}</span></li>`).join("")}</ol>`;
 }
 
+function tokenHotHtml(chart) {
+  const offset = chartOffset(chart) * 3600;
+  const start = Number(chart.start) || 0;
+  const end = Number(chart.end) || 0;
+  const hours = Array.from({ length: 24 }, (_, hour) => ({ hour, count: 0 }));
+  for (const time of tokenLaunchTimes(chart)) {
+    if (time < start || time > end) continue;
+    hours[new Date((time + offset) * 1000).getUTCHours()].count += 1;
+  }
+  const ranked = hours
+    .filter((row) => row.count > 0)
+    .sort((a, b) => b.count - a.count || a.hour - b.hour)
+    .slice(0, 3);
+  const list = ranked.length
+    ? `<ol>${ranked.map((row, index) => `<li><b>${index + 1}</b><span>${esc(`${pad2(row.hour)}:00–${pad2((row.hour + 1) % 24)}:00: ${row.count.toLocaleString()} token${row.count === 1 ? "" : "s"}`)}</span></li>`).join("")}</ol>`
+    : `<p class="muted">No tokens in this range.</p>`;
+  return `<div class="time-hot-head">
+      <div><h4>Hot hours</h4><p class="muted">Top 1 hour clock times by token count across this range, in ${esc(chartZoneLabel(chart))}.</p></div>
+    </div>
+    <div class="time-hot">
+      <section><h4>By token count</h4>${list}</section>
+    </div>`;
+}
+
 function timeHotHtml(chart) {
+  if (chart.kind === "tokens") return tokenHotHtml(chart);
   const side = chart.hotSide === "buy" || chart.hotSide === "sell" ? chart.hotSide : "all";
   const hours = timeHourRows(chart);
   return `<div class="time-hot-head">
@@ -3637,20 +3726,31 @@ function paintTimeChart() {
   const typingKey = typing ? field.dataset.key || "" : "";
   const caret = typing && typeof field.selectionStart === "number" ? field.selectionStart : null;
   root.dataset.sig = signature;
+  const tokens = chart.kind === "tokens";
   const amount = chart.axis === "amount";
-  const note = chart.truncated ? "The first 20,000 trades in this range are counted." : "Each bar is one tick. Green is buys, red is sells.";
+  const total = tokens ? tokenLaunchTimes(chart).filter((time) => time >= chart.start && time <= chart.end).length : 0;
+  const note = tokens
+    ? `${total.toLocaleString()} token${total === 1 ? "" : "s"} launched in this range. Each bar is one tick.`
+    : chart.truncated ? "The first 20,000 trades in this range are counted." : "Each bar is one tick. Green is buys, red is sells.";
+  const filters = tokens
+    ? `<label class="trade-field"><span>Rival</span><select data-act="time-rival">${rivalOptions(chart.rival)}</select></label>
+      <label class="trade-field"><span>Status</span><select data-act="time-status">${tokenStatusOptions(chart.status)}</select></label>`
+    : `<label class="trade-field"><span>Buyer</span><select data-act="time-buyer">${buyerSelectOptions(chart.buyer)}</select></label>
+      <div class="trade-field"><span>Y axis</span><div class="chips">
+        <button type="button" class="chip ${amount ? "" : "on"}" data-act="time-axis" data-axis="count">Count</button>
+        <button type="button" class="chip ${amount ? "on" : ""}" data-act="time-axis" data-axis="amount">Amount</button>
+      </div></div>`;
+  const legend = tokens
+    ? `<span class="chart-key"><i class="wallet-dot token"></i><b>Tokens</b></span><span class="chart-key"><span>Bar height is the number of tokens launched</span> · ${esc(timeTickLabel(chart))} ticks</span>`
+    : `<span class="chart-key"><i class="wallet-dot buy"></i><b>Buy</b></span><span class="chart-key"><i class="wallet-dot sell"></i><b>Sell</b></span><span class="chart-key"><span>${amount ? "Bar height is ETH amount" : "Bar height is the number of trades"} · ${esc(timeTickLabel(chart))} ticks</span></span>`;
   root.innerHTML = `<div class="chart-back time-back"><section class="buyers-modal chart-modal time-modal" role="dialog" aria-modal="true" aria-label="Time chart">
     <div class="buyers-head">
       <div><h3>Time chart</h3><p class="muted">${esc(note)}</p></div>
       <button class="icon-close" data-act="close-time" aria-label="Close">×</button>
     </div>
     <div class="trade-filters">
-      <label class="trade-field"><span>Buyer</span><select data-act="time-buyer">${buyerSelectOptions(chart.buyer)}</select></label>
+      ${filters}
       <label class="trade-field"><span>Timezone</span><select data-act="time-zone" aria-label="Timezone">${timeZoneOptions(chart.zone)}</select></label>
-      <div class="trade-field"><span>Y axis</span><div class="chips">
-        <button type="button" class="chip ${amount ? "" : "on"}" data-act="time-axis" data-axis="count">Count</button>
-        <button type="button" class="chip ${amount ? "on" : ""}" data-act="time-axis" data-axis="amount">Amount</button>
-      </div></div>
       <label class="trade-field"><span>Tick</span><span class="tick-row"><input data-act="time-tick" inputmode="numeric" value="${esc(chart.tick)}" /><select data-act="time-tick-unit" aria-label="Tick unit">
         <option value="m" ${chart.tickUnit === "m" ? "selected" : ""}>min</option>
         <option value="h" ${chart.tickUnit === "h" ? "selected" : ""}>hour</option>
@@ -3659,7 +3759,7 @@ function paintTimeChart() {
       ${timeWhen("start", "From")}
       ${timeWhen("end", "To")}
     </div>
-    <div class="chart-legend"><span class="chart-key"><i class="wallet-dot buy"></i><b>Buy</b></span><span class="chart-key"><i class="wallet-dot sell"></i><b>Sell</b></span><span class="chart-key"><span>${amount ? "Bar height is ETH amount" : "Bar height is the number of trades"} · ${esc(timeTickLabel(chart))} ticks</span></span></div>
+    <div class="chart-legend">${legend}</div>
     <div class="chart-stage">${chart.loading ? timeProgressHtml(chart) : timeChartSvg(chart)}</div>
     ${chart.loading ? "" : timeHotHtml(chart)}
   </section></div>`;
@@ -3704,7 +3804,7 @@ function paintTimeProgress() {
 
 async function loadTimeChart() {
   const chart = state.timeChart;
-  if (!chart) return;
+  if (!chart || chart.kind === "tokens") return;
   if (!chart.start || !chart.end || Number(chart.end) <= Number(chart.start)) {
     chart.loading = false;
     chart.progress = 0;
@@ -4303,6 +4403,13 @@ function onInput(event) {
     scheduleTimeLoad();
     return;
   }
+  if (event.target.dataset.act === "time-rival" || event.target.dataset.act === "time-status") {
+    if (!state.timeChart) return;
+    if (event.target.dataset.act === "time-rival") state.timeChart.rival = event.target.value || "all";
+    else state.timeChart.status = event.target.value || "all";
+    paintTimeChart();
+    return;
+  }
   if (event.target.dataset.act === "time-tick" || event.target.dataset.act === "time-tick-unit") {
     if (!state.timeChart) return;
     if (event.target.dataset.act === "time-tick") {
@@ -4545,7 +4652,7 @@ async function onClick(event) {
   if (act === "real-from" || act === "real-to" || act === "real-from-unit" || act === "real-to-unit") return;
   if (act === "trade-address" || act === "trade-min" || act === "trade-max" || act === "trade-buyer") return;
   if (act === "wallet-query" || act === "wallet-min" || act === "wallet-max" || act === "wallet-part") return;
-  if (act === "time-tick" || act === "time-part" || act === "time-buyer" || act === "time-tick-unit" || act === "time-zone") return;
+  if (act === "time-tick" || act === "time-part" || act === "time-buyer" || act === "time-tick-unit" || act === "time-zone" || act === "time-rival" || act === "time-status") return;
   if (act === "trade-side") {
     const side = button.dataset.side;
     state.tradeFilter.side = side === "buy" || side === "sell" ? side : "all";
@@ -4593,6 +4700,11 @@ async function onClick(event) {
     state.timeChart = emptyTimeChart();
     paintTimeChart();
     loadTimeChart();
+    return;
+  }
+  if (act === "token-chart") {
+    state.timeChart = emptyTokenChart();
+    paintTimeChart();
     return;
   }
   if (act === "close-time") {
