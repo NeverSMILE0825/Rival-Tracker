@@ -1864,9 +1864,9 @@ function preferredPair(token) {
   );
 }
 
-function formatExact(unix) {
+function formatExact(unix, offset = zoneOffset()) {
   if (!unix) return "—";
-  const date = new Date((Number(unix) + zoneOffset() * 3600) * 1000);
+  const date = new Date((Number(unix) + offset * 3600) * 1000);
   const pad = (value) => String(value).padStart(2, "0");
   return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`;
 }
@@ -2854,9 +2854,9 @@ function emptyWalletFilter() {
   return { side: "all", minEth: "", maxEth: "", start: "", end: "", query: "" };
 }
 
-function unixParts(unix) {
+function unixParts(unix, offset = zoneOffset()) {
   if (!unix) return null;
-  const date = new Date((Number(unix) + zoneOffset() * 3600) * 1000);
+  const date = new Date((Number(unix) + offset * 3600) * 1000);
   return {
     date: `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`,
     h: date.getUTCHours(),
@@ -2865,11 +2865,11 @@ function unixParts(unix) {
   };
 }
 
-function partsToUnix(date, hour, minute, second) {
+function partsToUnix(date, hour, minute, second, offset = zoneOffset()) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date || ""));
   if (!match) return "";
   const utc = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(hour) || 0, Number(minute) || 0, Number(second) || 0);
-  return Math.floor(utc / 1000) - zoneOffset() * 3600;
+  return Math.floor(utc / 1000) - offset * 3600;
 }
 
 function walletEth(trade) {
@@ -2947,8 +2947,8 @@ function walletYLabel(value, span) {
   return Number(value).toLocaleString("en-US", { maximumFractionDigits: digits });
 }
 
-function walletTimeLabel(unix, span) {
-  const date = new Date((Number(unix) + zoneOffset() * 3600) * 1000);
+function walletTimeLabel(unix, span, offset = zoneOffset()) {
+  const date = new Date((Number(unix) + offset * 3600) * 1000);
   if (span >= 86400 * 2) return `${MONTHS_SHORT[date.getUTCMonth()]} ${date.getUTCDate()}`;
   const pad = (value) => String(value).padStart(2, "0");
   return `${pad(date.getUTCMonth() + 1)}/${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
@@ -3218,14 +3218,31 @@ function emptyTimeChart() {
     axis: "count",
     tick: "1",
     tickUnit: "h",
+    zone: 9,
+    hotSide: "all",
     start: end - 24 * 3600,
     end,
     trades: [],
     truncated: false,
     loading: true,
+    progress: 0,
     error: "",
     picker: null,
   };
+}
+
+function chartOffset(chart = state.timeChart) {
+  const offset = Number(chart?.zone);
+  return Number.isInteger(offset) && offset >= -12 && offset <= 14 ? offset : 9;
+}
+
+function chartZoneLabel(chart) {
+  return zoneText(chartOffset(chart)).sign;
+}
+
+function chartToday(chart) {
+  const shifted = new Date(Date.now() + chartOffset(chart) * 3600 * 1000);
+  return `${shifted.getUTCFullYear()}-${pad2(shifted.getUTCMonth() + 1)}-${pad2(shifted.getUTCDate())}`;
 }
 
 function timeTickSeconds(chart) {
@@ -3252,7 +3269,7 @@ function timeBuckets(chart) {
   const start = Number(chart.start) || 0;
   const end = Number(chart.end) || 0;
   if (!start || !end || end <= start) return { error: "End time must be after the start.", buckets: [], step };
-  const offset = zoneOffset() * 3600;
+  const offset = chartOffset(chart) * 3600;
   const first = Math.floor((start + offset) / step) * step - offset;
   const last = Math.floor((end + offset) / step) * step - offset;
   const count = Math.floor((last - first) / step) + 1;
@@ -3299,9 +3316,7 @@ function timeChartSvg(chart) {
   const height = 460;
   const pad = { l: 78, r: 24, t: 16, b: 56 };
   const built = timeBuckets(chart);
-  if (chart.loading) {
-    return `<svg class="time-plot" viewBox="0 0 ${width} ${height}" role="img"><text x="${width / 2}" y="${height / 2}" text-anchor="middle" class="chart-label">Loading trades</text></svg>`;
-  }
+  if (chart.loading) return "";
   if (chart.error || built.error || !built.buckets.length) {
     return `<svg class="time-plot" viewBox="0 0 ${width} ${height}" role="img"><text x="${width / 2}" y="${height / 2}" text-anchor="middle" class="chart-label">${esc(chart.error || built.error || "No trades in this range")}</text></svg>`;
   }
@@ -3335,7 +3350,7 @@ function timeChartSvg(chart) {
     const buyH = (buy / maxY) * plotH;
     const sellH = (sell / maxY) * plotH;
     const label = index % labelEvery === 0
-      ? `<text x="${x + barW}" y="${base + 18}" text-anchor="middle" class="chart-label">${esc(walletTimeLabel(bucket.start, built.step * labelEvery))}</text>`
+      ? `<text x="${x + barW}" y="${base + 18}" text-anchor="middle" class="chart-label">${esc(walletTimeLabel(bucket.start, built.step * labelEvery, chartOffset(chart)))}</text>`
       : "";
     return `<g class="time-slot" data-index="${index}">
       <rect x="${pad.l + index * slot}" y="${pad.t}" width="${slot}" height="${plotH}" fill="transparent"/>
@@ -3349,7 +3364,7 @@ function timeChartSvg(chart) {
     ${grid.join("")}
     ${yLabels.join("")}
     ${marks}
-    <text x="${(pad.l + width - pad.r) / 2}" y="${height - 8}" text-anchor="middle" class="chart-axis">Time (${esc(zoneLabel())}) · ${esc(timeTickLabel(chart))}</text>
+    <text x="${(pad.l + width - pad.r) / 2}" y="${height - 8}" text-anchor="middle" class="chart-axis">Time (${esc(chartZoneLabel(chart))}) · ${esc(timeTickLabel(chart))}</text>
     <text x="16" y="${(pad.t + base) / 2}" text-anchor="middle" class="chart-axis" transform="rotate(-90 16 ${(pad.t + base) / 2})">${esc(axisName)}</text>
     <line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${base}" class="chart-axis-line"/>
     <line x1="${pad.l}" y1="${base}" x2="${width - pad.r}" y2="${base}" class="chart-axis-line"/>
@@ -3365,8 +3380,8 @@ function timeTickLabel(chart) {
 function timeTipHtml(bucket, chart) {
   const end = bucket.start + timeTickSeconds(chart);
   return `<div class="chart-tip-kicker">Time chart</div>
-    <div class="chart-tip-title"><b>${esc(formatExact(bucket.start))}</b></div>
-    <p class="chart-tip-name">${esc(formatExact(end))} ${esc(zoneLabel())}</p>
+    <div class="chart-tip-title"><b>${esc(formatExact(bucket.start, chartOffset(chart)))}</b></div>
+    <p class="chart-tip-name">${esc(formatExact(end, chartOffset(chart)))} ${esc(chartZoneLabel(chart))}</p>
     <dl>
       <dt>Buys</dt><dd>${bucket.buys.toLocaleString()} · ${esc(formatEthNumber(bucket.buyEth))} ETH</dd>
       <dt>Sells</dt><dd>${bucket.sells.toLocaleString()} · ${esc(formatEthNumber(bucket.sellEth))} ETH</dd>
@@ -3375,12 +3390,13 @@ function timeTipHtml(bucket, chart) {
 
 function timeWhen(key, label) {
   const chart = state.timeChart;
+  const offset = chartOffset(chart);
   const unix = chart?.[key];
-  const parts = unixParts(unix);
+  const parts = unixParts(unix, offset);
   const open = chart?.picker?.key === key;
-  const month = open ? chart.picker.month : String(parts?.date || zonedToday()).slice(0, 7);
+  const month = open ? chart.picker.month : String(parts?.date || chartToday(chart)).slice(0, 7);
   const [year, part] = month.split("-").map(Number);
-  const today = zonedToday();
+  const today = chartToday(chart);
   const cells = calendarCells(month, parts?.date || "");
   const days = cells
     .map((cell) => {
@@ -3424,6 +3440,8 @@ function timeChartSignature() {
     axis: chart.axis,
     tick: chart.tick,
     tickUnit: chart.tickUnit,
+    zone: chart.zone,
+    hotSide: chart.hotSide,
     start: chart.start,
     end: chart.end,
     loading: chart.loading,
@@ -3432,6 +3450,93 @@ function timeChartSignature() {
     truncated: chart.truncated,
     picker: chart.picker ? { key: chart.picker.key, month: chart.picker.month } : null,
   });
+}
+
+function timeZoneOptions(selected) {
+  return ZONES.map(([value, city]) => {
+    const text = zoneText(value);
+    return `<option value="${value}" ${Number(selected) === value ? "selected" : ""}>${esc(text.sign)} ${esc(city)}</option>`;
+  }).join("");
+}
+
+function timeProgressHtml(chart) {
+  const progress = Math.max(0, Math.min(100, Math.round(Number(chart.progress) || 0)));
+  const moving = progress > 0 ? " is-set" : "";
+  return `<div class="time-progress${moving}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-label="Loading trades">
+    <div class="fetch-progress-top"><span>Loading trades</span><b>${progress}%</b></div>
+    <div class="fetch-progress-track"><span${progress > 0 ? ` style="width:${progress}%"` : ""}></span></div>
+  </div>`;
+}
+
+function timeHourRows(chart) {
+  const offset = chartOffset(chart) * 3600;
+  const start = Number(chart.start) || 0;
+  const end = Number(chart.end) || 0;
+  const hours = Array.from({ length: 24 }, (_, hour) => ({ hour, buys: 0, sells: 0, buyEth: 0, sellEth: 0 }));
+  for (const trade of chart.trades || []) {
+    const time = Number(trade.timestamp) || 0;
+    if (time < start || time > end) continue;
+    const row = hours[new Date((time + offset) * 1000).getUTCHours()];
+    const eth = tradeEthAmount(trade);
+    if (trade.side === "sell") {
+      row.sells += 1;
+      row.sellEth += eth;
+    } else {
+      row.buys += 1;
+      row.buyEth += eth;
+    }
+  }
+  return hours;
+}
+
+function timeHotScore(row, mode, side) {
+  if (mode === "amount") {
+    if (side === "buy") return row.buyEth;
+    if (side === "sell") return row.sellEth;
+    return row.buyEth + row.sellEth;
+  }
+  if (side === "buy") return row.buys;
+  if (side === "sell") return row.sells;
+  return row.buys + row.sells;
+}
+
+function timeHotText(row, mode, side) {
+  const clock = `${pad2(row.hour)}:00–${pad2((row.hour + 1) % 24)}:00`;
+  const mix = `(${row.buys.toLocaleString()} buys + ${row.sells.toLocaleString()} sells)`;
+  if (mode === "amount") {
+    const eth = side === "buy" ? row.buyEth : side === "sell" ? row.sellEth : row.buyEth + row.sellEth;
+    return `${clock}: ${formatEthNumber(eth)} ETH ${mix}`;
+  }
+  const count = side === "buy" ? row.buys : side === "sell" ? row.sells : row.buys + row.sells;
+  const word = side === "buy" ? "buys" : side === "sell" ? "sells" : "trades";
+  return `${clock}: ${count.toLocaleString()} ${word} ${mix}`;
+}
+
+function timeHotList(hours, mode, side) {
+  const other = mode === "amount" ? "count" : "amount";
+  const ranked = hours
+    .filter((row) => timeHotScore(row, mode, side) > 0)
+    .sort((a, b) => timeHotScore(b, mode, side) - timeHotScore(a, mode, side) || timeHotScore(b, other, side) - timeHotScore(a, other, side) || a.hour - b.hour)
+    .slice(0, 3);
+  if (!ranked.length) return `<p class="muted">No trades in this range.</p>`;
+  return `<ol>${ranked.map((row, index) => `<li><b>${index + 1}</b><span>${esc(timeHotText(row, mode, side))}</span></li>`).join("")}</ol>`;
+}
+
+function timeHotHtml(chart) {
+  const side = chart.hotSide === "buy" || chart.hotSide === "sell" ? chart.hotSide : "all";
+  const hours = timeHourRows(chart);
+  return `<div class="time-hot-head">
+      <div><h4>Hot hours</h4><p class="muted">Top 1 hour clock times across this range, in ${esc(chartZoneLabel(chart))}.</p></div>
+      <div class="chips" role="group" aria-label="Hot hour side">
+        <button type="button" class="chip ${side === "all" ? "on" : ""}" data-act="time-hot" data-side="all">Both</button>
+        <button type="button" class="chip ${side === "buy" ? "on" : ""}" data-act="time-hot" data-side="buy">Buy only</button>
+        <button type="button" class="chip ${side === "sell" ? "on" : ""}" data-act="time-hot" data-side="sell">Sell only</button>
+      </div>
+    </div>
+    <div class="time-hot">
+      <section><h4>By count</h4>${timeHotList(hours, "count", side)}</section>
+      <section><h4>By amount</h4>${timeHotList(hours, "amount", side)}</section>
+    </div>`;
 }
 
 function paintTimeChart() {
@@ -3463,6 +3568,7 @@ function paintTimeChart() {
     </div>
     <div class="trade-filters">
       <label class="trade-field"><span>Buyer</span><select data-act="time-buyer">${buyerSelectOptions(chart.buyer)}</select></label>
+      <label class="trade-field"><span>Timezone</span><select data-act="time-zone" aria-label="Timezone">${timeZoneOptions(chart.zone)}</select></label>
       <div class="trade-field"><span>Y axis</span><div class="chips">
         <button type="button" class="chip ${amount ? "" : "on"}" data-act="time-axis" data-axis="count">Count</button>
         <button type="button" class="chip ${amount ? "on" : ""}" data-act="time-axis" data-axis="amount">Amount</button>
@@ -3476,7 +3582,8 @@ function paintTimeChart() {
       ${timeWhen("end", "To")}
     </div>
     <div class="chart-legend"><span class="chart-key"><i class="wallet-dot buy"></i><b>Buy</b></span><span class="chart-key"><i class="wallet-dot sell"></i><b>Sell</b></span><span class="chart-key"><span>${amount ? "Bar height is ETH amount" : "Bar height is the number of trades"} · ${esc(timeTickLabel(chart))} ticks</span></span></div>
-    <div class="chart-stage">${timeChartSvg(chart)}</div>
+    <div class="chart-stage">${chart.loading ? timeProgressHtml(chart) : timeChartSvg(chart)}</div>
+    ${chart.loading ? "" : timeHotHtml(chart)}
   </section></div>`;
   if (typingAct) {
     const next = [...root.querySelectorAll(`[data-act="${CSS.escape(typingAct)}"]`)].find((node) => !typingKey || node.dataset.key === typingKey);
@@ -3491,11 +3598,38 @@ function paintTimeChart() {
 let timeLoad = 0;
 let timeReload = 0;
 
+function timeSlices(start, end) {
+  const span = end - start;
+  const pieces = Math.max(1, Math.min(8, Math.ceil(span / (6 * 3600))));
+  const slices = [];
+  for (let index = 0; index < pieces; index += 1) {
+    const from = index === 0 ? start : start + Math.floor((span * index) / pieces);
+    const to = index === pieces - 1 ? end : start + Math.floor((span * (index + 1)) / pieces) - 1;
+    if (to >= from) slices.push([from, to]);
+  }
+  return slices;
+}
+
+function paintTimeProgress() {
+  const chart = state.timeChart;
+  const bar = document.querySelector("#time-chart .time-progress");
+  if (!bar || !chart) return false;
+  const progress = Math.max(0, Math.min(100, Math.round(Number(chart.progress) || 0)));
+  bar.classList.toggle("is-set", progress > 0);
+  const fill = bar.querySelector(".fetch-progress-track span");
+  const label = bar.querySelector("b");
+  if (fill) fill.style.width = progress > 0 ? `${progress}%` : "";
+  if (label) label.textContent = `${progress}%`;
+  bar.setAttribute("aria-valuenow", String(progress));
+  return true;
+}
+
 async function loadTimeChart() {
   const chart = state.timeChart;
   if (!chart) return;
   if (!chart.start || !chart.end || Number(chart.end) <= Number(chart.start)) {
     chart.loading = false;
+    chart.progress = 0;
     chart.trades = [];
     chart.error = "";
     paintTimeChart();
@@ -3503,21 +3637,36 @@ async function loadTimeChart() {
   }
   const token = ++timeLoad;
   chart.loading = true;
+  chart.progress = 0;
   chart.error = "";
+  chart.trades = [];
+  chart.truncated = false;
   paintTimeChart();
+  const slices = timeSlices(Number(chart.start), Number(chart.end));
+  const trades = [];
   try {
-    const params = new URLSearchParams({ from: String(chart.start), to: String(chart.end) });
-    if (chart.buyer && chart.buyer !== "all") params.set("buyer", String(chart.buyer));
-    const body = await api(`/api/buyer-trades?${params}`);
+    for (let index = 0; index < slices.length; index += 1) {
+      if (token !== timeLoad || !state.timeChart) return;
+      const [from, to] = slices[index];
+      const params = new URLSearchParams({ from: String(from), to: String(to) });
+      if (chart.buyer && chart.buyer !== "all") params.set("buyer", String(chart.buyer));
+      const body = await api(`/api/buyer-trades?${params}`);
+      if (token !== timeLoad || !state.timeChart) return;
+      trades.push(...(body.trades || []));
+      if (body.truncated) state.timeChart.truncated = true;
+      state.timeChart.progress = Math.round(((index + 1) / slices.length) * 100);
+      paintTimeProgress();
+    }
     if (token !== timeLoad || !state.timeChart) return;
-    state.timeChart.trades = body.trades || [];
-    state.timeChart.truncated = Boolean(body.truncated);
+    state.timeChart.trades = trades;
     state.timeChart.loading = false;
+    state.timeChart.progress = 100;
     state.timeChart.error = "";
   } catch (error) {
     if (token !== timeLoad || !state.timeChart) return;
     state.timeChart.trades = [];
     state.timeChart.loading = false;
+    state.timeChart.progress = 0;
     state.timeChart.error = error.message;
   }
   paintTimeChart();
@@ -4053,6 +4202,17 @@ function onInput(event) {
     syncWalletChart();
     return;
   }
+  if (event.target.dataset.act === "time-zone") {
+    if (!state.timeChart) return;
+    const offset = Number(event.target.value);
+    state.timeChart.zone = Number.isInteger(offset) && offset >= -12 && offset <= 14 ? offset : 9;
+    if (state.timeChart.picker) {
+      const parts = unixParts(state.timeChart[state.timeChart.picker.key], state.timeChart.zone);
+      state.timeChart.picker.month = String(parts?.date || chartToday(state.timeChart)).slice(0, 7);
+    }
+    paintTimeChart();
+    return;
+  }
   if (event.target.dataset.act === "time-buyer") {
     if (!state.timeChart) return;
     state.timeChart.buyer = event.target.value || "all";
@@ -4081,13 +4241,13 @@ function onInput(event) {
     const picker = input.closest(".picker");
     const key = picker?.dataset.key === "end" ? "end" : "start";
     const parts = [...(picker?.querySelectorAll("[data-act=time-part]") || [])].map((node) => Number(node.value) || 0);
-    const selected = unixParts(state.timeChart[key]);
+    const selected = unixParts(state.timeChart[key], chartOffset());
     const date = selected?.date || "";
     const clock = parts.map((part) => pad2(part)).join(":");
     const label = picker?.querySelector(".picker-clock-label");
     if (label && date) label.textContent = clock;
     if (date) {
-      state.timeChart[key] = partsToUnix(date, parts[0], parts[1], parts[2]);
+      state.timeChart[key] = partsToUnix(date, parts[0], parts[1], parts[2], chartOffset());
       scheduleTimeLoad();
     }
     return;
@@ -4301,7 +4461,7 @@ async function onClick(event) {
   if (act === "real-from" || act === "real-to" || act === "real-from-unit" || act === "real-to-unit") return;
   if (act === "trade-address" || act === "trade-min" || act === "trade-max" || act === "trade-buyer") return;
   if (act === "wallet-query" || act === "wallet-min" || act === "wallet-max" || act === "wallet-part") return;
-  if (act === "time-tick" || act === "time-part" || act === "time-buyer" || act === "time-tick-unit") return;
+  if (act === "time-tick" || act === "time-part" || act === "time-buyer" || act === "time-tick-unit" || act === "time-zone") return;
   if (act === "trade-side") {
     const side = button.dataset.side;
     state.tradeFilter.side = side === "buy" || side === "sell" ? side : "all";
@@ -4363,14 +4523,21 @@ async function onClick(event) {
     paintTimeChart();
     return;
   }
+  if (act === "time-hot") {
+    if (!state.timeChart) return;
+    const side = button.dataset.side;
+    state.timeChart.hotSide = side === "buy" || side === "sell" ? side : "all";
+    paintTimeChart();
+    return;
+  }
   if (act === "time-open") {
     if (!state.timeChart) return;
     const key = button.dataset.key === "end" ? "end" : "start";
     const same = state.timeChart.picker?.key === key;
     if (same) state.timeChart.picker = null;
     else {
-      const parts = unixParts(state.timeChart[key]);
-      state.timeChart.picker = { key, month: String(parts?.date || zonedToday()).slice(0, 7) };
+      const parts = unixParts(state.timeChart[key], chartOffset());
+      state.timeChart.picker = { key, month: String(parts?.date || chartToday()).slice(0, 7) };
     }
     paintTimeChart();
     return;
@@ -4384,8 +4551,8 @@ async function onClick(event) {
   if (act === "time-day") {
     if (!state.timeChart) return;
     const key = button.dataset.key === "end" ? "end" : "start";
-    const parts = unixParts(state.timeChart[key]);
-    state.timeChart[key] = partsToUnix(button.dataset.day, parts?.h || 0, parts?.m || 0, parts?.s || 0);
+    const parts = unixParts(state.timeChart[key], chartOffset());
+    state.timeChart[key] = partsToUnix(button.dataset.day, parts?.h || 0, parts?.m || 0, parts?.s || 0, chartOffset());
     state.timeChart.picker = { key, month: String(button.dataset.day || "").slice(0, 7) };
     paintTimeChart();
     scheduleTimeLoad();
@@ -4394,8 +4561,8 @@ async function onClick(event) {
   if (act === "time-now") {
     if (!state.timeChart) return;
     state.timeChart.end = Math.floor(Date.now() / 1000);
-    const parts = unixParts(state.timeChart.end);
-    state.timeChart.picker = state.timeChart.picker?.key === "end" ? { key: "end", month: String(parts?.date || zonedToday()).slice(0, 7) } : state.timeChart.picker;
+    const parts = unixParts(state.timeChart.end, chartOffset());
+    state.timeChart.picker = state.timeChart.picker?.key === "end" ? { key: "end", month: String(parts?.date || chartToday()).slice(0, 7) } : state.timeChart.picker;
     paintTimeChart();
     scheduleTimeLoad();
     return;

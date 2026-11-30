@@ -441,14 +441,14 @@ export function listBuyerTradesByBuyer(buyerId) {
 }
 
 export function listBuyerTradesInRange({ buyerId = 0, from = 0, to = 0, limit = 20000 } = {}) {
-  const where = ["t.timestamp >= ?", "t.timestamp <= ?"];
+  const where = ["timestamp >= ?", "timestamp <= ?"];
   const params = [Number(from) || 0, Number(to) || 0];
   if (buyerId) {
-    where.push("t.buyer_id = ?");
+    where.push("buyer_id = ?");
     params.push(Number(buyerId));
   }
   params.push(Math.max(1, Math.min(50000, Number(limit) || 20000)));
-  return db.prepare(`${BUYER_TRADE_SELECT} WHERE ${where.join(" AND ")} ORDER BY t.timestamp ASC, t.id ASC LIMIT ?`).all(...params);
+  return db.prepare(`SELECT timestamp, side, amount, amount_wei FROM buyer_trades WHERE ${where.join(" AND ")} ORDER BY timestamp ASC, id ASC LIMIT ?`).all(...params);
 }
 
 function tradeWei(row) {

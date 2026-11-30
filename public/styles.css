@@ -287,7 +287,7 @@ td.paid-cell { white-space: nowrap; }
 .wallet-modal { overflow: visible; height: auto; }
 .wallet-modal .chart-stage { height: min(420px, calc(100vh - 430px)); min-height: 240px; }
 .time-modal { overflow: visible; height: auto; }
-.time-modal .chart-stage { height: min(460px, calc(100vh - 280px)); min-height: 280px; }
+.time-modal .chart-stage { height: min(340px, calc(100vh - 520px)); min-height: 220px; }
 .time-plot { width: 100%; height: 100%; display: block; }
 .time-bar.buy { fill: #3dd68c; }
 .time-bar.sell { fill: #ff5d73; }
@@ -295,6 +295,21 @@ td.paid-cell { white-space: nowrap; }
 .tick-row { display: flex; gap: 6px; }
 .tick-row input { width: 64px; }
 .tick-row select { width: 88px; }
+.time-modal .chart-stage:has(.time-progress) { display: grid; place-items: center; }
+.time-progress { width: min(440px, 86%); }
+.time-progress .fetch-progress-track span { width: 38%; animation: time-load 1.1s ease-in-out infinite; }
+.time-progress.is-set .fetch-progress-track span { animation: none; transform: none; }
+@keyframes time-load { from { transform: translateX(-130%); } to { transform: translateX(340%); } }
+.time-modal [data-act="time-zone"] { width: 210px; }
+.time-hot-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; padding: 0 16px 8px; }
+.time-hot-head h4, .time-hot h4 { margin: 0 0 4px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.time-hot-head p { margin: 0; }
+.time-hot { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 0 16px 16px; }
+.time-hot ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.time-hot li { display: flex; gap: 10px; align-items: baseline; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #171d27; }
+.time-hot li b { color: var(--lime); font-variant-numeric: tabular-nums; min-width: 12px; }
+.time-hot li span { font-variant-numeric: tabular-nums; }
+@media (max-width: 800px) { .time-hot { grid-template-columns: 1fr; } }
 .wallet-stats { display: flex; gap: 8px; padding: 0 16px 8px; flex: none; }
 .wallet-stat { flex: 1; min-width: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px; background: #0c1016; }
 .wallet-stat span { display: block; color: var(--muted); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; font-weight: 700; }
