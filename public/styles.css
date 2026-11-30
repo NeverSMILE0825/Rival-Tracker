@@ -357,6 +357,10 @@ tr.clickable:hover td { background: rgba(255,255,255,0.03); }
   gap: 10px 14px; align-items: center; padding: 14px 16px;
 }
 .rival .name { font-weight: 700; }
+.day-line { margin-top: 6px; font-size: 12px; }
+.story { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.story li { display: flex; gap: 8px; align-items: baseline; }
+.story b { color: var(--lime); min-width: 16px; }
 .rival .addr { margin-top: 3px; }
 .scan-cell { grid-column: 1 / -1; }
 .scan-row { display: flex; align-items: center; gap: 10px; }

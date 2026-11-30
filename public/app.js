@@ -7,6 +7,7 @@ const state = {
   query: "",
   modal: null,
   drawer: null,
+  tokenStory: null,
   etherscanMode: "type",
   etherscanDraft: "",
   etherscanFileName: "",
@@ -1393,6 +1394,27 @@ function viewRivals() {
     </div>`;
 }
 
+function dayLine(day) {
+  const launches = Number(day?.launches) || 0;
+  if (!launches) return `<div class="day-line muted">Last 24h · no launches</div>`;
+  const paid = Math.round((Number(day.paid) || 0) / launches * 100);
+  const gapSeconds = Number(day.gap);
+  const gap = Number.isFinite(gapSeconds) && gapSeconds > 0 ? `${spanPhrase(gapSeconds)} after funding` : "";
+  const hour = Number.isInteger(day.hour) ? `hot ${pad2(day.hour)}:00` : "";
+  const extra = [gap, hour].filter(Boolean).join(" · ");
+  return `<div class="day-line muted">Last 24h · ${launches} launch${launches === 1 ? "" : "es"} · ${paid}% paid${extra ? ` · ${esc(extra)}` : ""}</div>`;
+}
+
+function spanPhrase(seconds) {
+  const value = Math.max(0, Math.floor(Number(seconds) || 0));
+  if (value < 60) return `${value}s`;
+  const minutes = Math.floor(value / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  return mins ? `${hours}h ${mins}m` : `${hours}h`;
+}
+
 function rivalCard(rival) {
   const percent = scanPercentOf(rival);
   return `<article class="card rival">
@@ -1400,6 +1422,7 @@ function rivalCard(rival) {
     <div>
       <div class="name">${esc(rival.label)} ${rival.enabled ? "" : `<span class="pill drained">paused</span>`}</div>
       <div class="addr">${esc(rival.address)} ${copyIcon(rival.address)}</div>
+      ${dayLine(rival.day)}
       ${rival.notes ? `<div class="muted" style="margin-top:6px;white-space:normal">${esc(rival.notes)}</div>` : ""}
     </div>
     <div><b>${rival.waiting}</b><div class="muted">waiting</div></div>
@@ -4135,6 +4158,54 @@ function findDeployer(address) {
   return [...fromPage, ...(state.data?.deployers || [])].find((item) => String(item.address || "").toLowerCase() === wanted);
 }
 
+function storyTitle(payment) {
+  if (payment.source === "dextools" && payment.kind === "nitro") return "Dextools Nitro";
+  if (payment.source === "dextools") return "Dextools info";
+  if (payment.kind === "boost") return "Dexscreener boost";
+  if (payment.kind === "tokenProfile") return "Dexscreener info";
+  if (payment.source === "dexscreener") return "Dexscreener";
+  return payment.detail || "Paid";
+}
+
+function tokenStory(token) {
+  const launched = Number(launchedAt(token)) || 0;
+  const funding = [...(token.fundings || [])].sort((a, b) => Number(a.timestamp) - Number(b.timestamp))[0];
+  const buyers = state.tokenStory?.address === token.address ? state.tokenStory.buyers || [] : [];
+  const steps = [];
+  if (funding) {
+    const gap = launched && funding.timestamp ? launched - Number(funding.timestamp) : 0;
+    steps.push(`Funded by ${funding.label || "rival"} · ${formatEth(funding.value_wei)} ETH${gap > 0 ? ` · ${spanPhrase(gap)} before launch` : ""}`);
+  }
+  steps.push("Launched");
+  for (const payment of [...(token.payments || [])].sort((a, b) => Number(a.paid_at) - Number(b.paid_at))) {
+    const at = Number(payment.paid_at) || 0;
+    const gap = launched && at ? at - launched : 0;
+    const detail = payment.detail ? ` · ${payment.detail}` : "";
+    steps.push(`${storyTitle(payment)}${detail}${gap > 0 ? ` · ${spanPhrase(gap)} after launch` : ""}`);
+  }
+  for (const trade of buyers) {
+    const at = Number(trade.timestamp) || 0;
+    const gap = launched && at ? at - launched : 0;
+    const side = trade.side === "sell" ? "sold" : "bought";
+    steps.push(`${trade.buyer_label || "Watched buyer"} ${side}${gap > 0 ? ` · ${spanPhrase(gap)} after launch` : ""}`);
+  }
+  return `<ol class="story">${steps.map((step, index) => `<li><b>${index + 1}</b><span>${esc(step)}</span></li>`).join("")}</ol>`;
+}
+
+let storyLoad = 0;
+
+async function loadTokenStory(address) {
+  const token = ++storyLoad;
+  try {
+    const body = await api(`/api/tokens/${address}/story`);
+    if (token !== storyLoad || state.drawer?.address !== address) return;
+    state.tokenStory = { address, buyers: body.buyers || [] };
+    paintDrawer();
+  } catch {
+    /* funding and paid still show from the token itself */
+  }
+}
+
 function paintDrawer() {
   let root = document.getElementById("drawer-root");
   if (!state.drawer) {
@@ -4149,7 +4220,7 @@ function paintDrawer() {
   const payload = state.drawer.type === "wallet"
     ? findDeployer(state.drawer.address)
     : state.data.tokens.find((item) => item.address === state.drawer.address);
-  const signature = JSON.stringify(state.drawer) + JSON.stringify(payload || null);
+  const signature = JSON.stringify(state.drawer) + JSON.stringify(payload || null) + JSON.stringify(state.tokenStory || null);
   if (root.dataset.sig === signature) return;
   root.dataset.sig = signature;
   const drawer = state.drawer;
@@ -4217,6 +4288,8 @@ function paintDrawer() {
         <button class="action" data-act="real-buyers" data-address="${esc(token.address)}">Show Real Buyers</button>
         <button class="action" data-act="buyer-chart" data-address="${esc(token.address)}">Show Buyer Chart</button>
       </div>
+      <div class="section-label">Story</div>
+      ${tokenStory(token)}
       <div class="section-label">Paid</div>
       ${paidCell(token.payments)}
       <div class="section-label">Details</div>
@@ -5099,7 +5172,9 @@ async function onClick(event) {
   if (act === "drawer-token") {
     event.preventDefault();
     state.drawer = { type: "token", address: button.dataset.address };
+    state.tokenStory = null;
     paintDrawer();
+    loadTokenStory(button.dataset.address);
     return;
   }
   if (act === "fast") {

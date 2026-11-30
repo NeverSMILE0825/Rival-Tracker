@@ -1,13 +1,18 @@
 import {
   buyerTokenPosition,
   getSettings,
+  getToken,
+  launchAlertMessages,
   mainTokenPair,
   listBuyerChats,
   listCompetitors,
   listFundingsForDeployer,
   listTelegramChats,
+  markAlertBanner,
+  onTokenBanner,
   removeBuyerChat,
   removeTelegramChat,
+  saveAlertMessage,
   saveBuyerChat,
   saveSettings,
   saveTelegramChat,
@@ -69,6 +74,8 @@ export async function notifyLaunch(launch) {
       photo: market?.imageUrl || market?.logoUrl || logoUrl(launch.address),
       photoBuffer,
       buttons: linkButtons(links),
+      tokenAddress: launch.address,
+      alertKind: "launch",
     });
   } catch (error) {
     console.error("telegram", error.message);
@@ -140,7 +147,12 @@ export async function notifyPaid(payment) {
     2200,
   );
   const photo = looked?.imageUrl || payment.banner_url || looked?.logoUrl || logoUrl(payment.token_address);
-  await sendTelegram(text, { photo, photoBuffer, buttons: linkButtons(links) });
+  await sendTelegram(text, {
+    photo,
+    photoBuffer,
+    buttons: linkButtons(links),
+    replyTo: replyMap(payment.token_address),
+  });
   return true;
 }
 
@@ -150,14 +162,16 @@ export async function sendTelegram(text, override = {}) {
   const explicit = String(override.chatId || "").trim();
   const chatIds = explicit ? [explicit] : destinationChats(settings);
   if (!token || !chatIds.length) throw new Error("Add a bot token and a chat id first.");
-  const buttons = override.buttons || sampleButtons();
+  const buttons = override.buttons === undefined ? sampleButtons() : override.buttons;
   const captionText = captionWithinLimit(text);
   let sent = 0;
   let lastError = null;
+  const saved = [];
   for (const chatId of chatIds) {
     try {
-      await deliverTelegram(token, chatId, captionText, { ...override, buttons });
+      const result = await deliverTelegram(token, chatId, captionText, { ...override, buttons });
       sent += 1;
+      if (result?.message_id) saved.push({ chatId, messageId: result.message_id });
     } catch (error) {
       lastError = error;
       if (/blocked|deactivated|chat not found/i.test(error.message)) removeTelegramChat(chatId);
@@ -165,6 +179,18 @@ export async function sendTelegram(text, override = {}) {
     }
   }
   if (!sent) throw lastError || new Error("Could not reach Telegram.");
+  if (override.tokenAddress) {
+    for (const row of saved) {
+      saveAlertMessage({
+        tokenAddress: override.tokenAddress,
+        chatId: row.chatId,
+        messageId: row.messageId,
+        kind: override.alertKind || "launch",
+        caption: captionText,
+      });
+    }
+  }
+  return saved;
 }
 
 function destinationChats(settings) {
@@ -174,12 +200,21 @@ function destinationChats(settings) {
   return [...ids];
 }
 
+function replyId(override, chatId) {
+  const id = override.replyTo?.get?.(String(chatId));
+  return Number(id) > 0 ? Number(id) : 0;
+}
+
+function markup(buttons) {
+  return buttons?.inline_keyboard?.length ? buttons : undefined;
+}
+
 async function deliverTelegram(token, chatId, captionText, override) {
-  const buttons = override.buttons || sampleButtons();
+  const buttons = markup(override.buttons);
+  const reply = replyId(override, chatId);
   if (override.photoBuffer) {
     try {
-      await postTelegramPhoto(token, chatId, override.photoBuffer, captionText, buttons);
-      return;
+      return await postTelegramPhoto(token, chatId, override.photoBuffer, captionText, buttons, reply);
     } catch (error) {
       console.error("telegram card", error.message);
     }
@@ -187,25 +222,62 @@ async function deliverTelegram(token, chatId, captionText, override) {
   const photo = String(override.photo || "").trim();
   if (photo) {
     try {
-      await postTelegram(token, "sendPhoto", {
+      return await postTelegram(token, "sendPhoto", {
         chat_id: chatId,
         photo,
         caption: captionText,
         parse_mode: "HTML",
         reply_markup: buttons,
+        reply_to_message_id: reply || undefined,
       });
-      return;
     } catch (error) {
       console.error("telegram photo", error.message);
     }
   }
-  await postTelegram(token, "sendMessage", {
+  return postTelegram(token, "sendMessage", {
     chat_id: chatId,
     text: captionText,
     parse_mode: "HTML",
     disable_web_page_preview: true,
     reply_markup: buttons,
+    reply_to_message_id: reply || undefined,
   });
+}
+
+function replyMap(address) {
+  const map = new Map();
+  for (const row of launchAlertMessages(address)) map.set(String(row.chat_id), Number(row.message_id));
+  return map;
+}
+
+export function noteBuyerOnLaunch(trades) {
+  if (getSettings().telegramAlerts !== "1") return;
+  const grouped = new Map();
+  for (const trade of trades || []) {
+    const when = Number(trade.timestamp) || 0;
+    if (!when || nowSec() - when > 10 * 60) continue;
+    const address = String(trade.tokenAddress || "").toLowerCase();
+    if (!address) continue;
+    if (!grouped.has(address)) grouped.set(address, []);
+    grouped.get(address).push(trade);
+  }
+  for (const [address, rows] of grouped) {
+    if (!launchAlertMessages(address).length) continue;
+    const launched = Number(getToken(address)?.created_at) || 0;
+    const shown = rows.slice(0, 8);
+    const lines = shown.map((trade) => {
+      const when = Number(trade.timestamp) || 0;
+      const gap = launched ? Math.max(0, when - launched) : 0;
+      const side = trade.side === "sell" ? "sold" : "bought";
+      const who = trade.buyerLabel || "A watched buyer";
+      return `👁 <b>${esc(who)}</b> ${side}${gap ? ` · ${esc(spanPhrase(gap))} after launch` : ""}`;
+    });
+    if (rows.length > shown.length) lines.push(`+${rows.length - shown.length} more`);
+    sendTelegram(lines.join("\n"), {
+      replyTo: replyMap(address),
+      buttons: { inline_keyboard: [] },
+    }).catch((error) => console.error("launch buyer", error.message));
+  }
 }
 
 let inboxStarted = false;
@@ -611,6 +683,16 @@ function eventStamp(unix) {
   return `${formatKst(unix, -5)} UTC-5`;
 }
 
+function spanPhrase(seconds) {
+  const value = Math.max(0, Math.floor(Number(seconds) || 0));
+  if (value < 60) return `${value}s`;
+  const minutes = Math.floor(value / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  return mins ? `${hours}h ${mins}m` : `${hours}h`;
+}
+
 function lagLabel(eventUnix, detectedUnix) {
   const event = Number(eventUnix);
   const detected = Number(detectedUnix);
@@ -757,12 +839,13 @@ function esc(value) {
   })[char]);
 }
 
-async function postTelegramPhoto(token, chatId, png, captionText, buttons) {
+async function postTelegramPhoto(token, chatId, png, captionText, buttons, reply = 0) {
   const form = new FormData();
   form.append("chat_id", chatId);
   form.append("caption", captionText);
   form.append("parse_mode", "HTML");
-  form.append("reply_markup", JSON.stringify(buttons));
+  if (buttons) form.append("reply_markup", JSON.stringify(buttons));
+  if (reply) form.append("reply_to_message_id", String(reply));
   form.append("photo", new Blob([png], { type: "image/jpeg" }), "alert.jpg");
   let response;
   try {
@@ -778,6 +861,7 @@ async function postTelegramPhoto(token, chatId, png, captionText, buttons) {
   if (!response.ok || data.ok === false) {
     throw new Error(data.description || `Telegram rejected the photo (${response.status})`);
   }
+  return data.result || null;
 }
 
 async function postTelegram(token, method, body) {
@@ -796,4 +880,110 @@ async function postTelegram(token, method, body) {
   if (!response.ok || data.ok === false) {
     throw new Error(data.description || `Telegram rejected the message (${response.status})`);
   }
+  return data.result || null;
 }
+
+const bannerQueue = [];
+let bannerStarted = false;
+
+function realBanner(url) {
+  return /header\.png|\/banners\//i.test(String(url || ""));
+}
+
+export function startBannerWatch() {
+  if (bannerStarted) return;
+  bannerStarted = true;
+  const loop = async () => {
+    while (true) {
+      const address = bannerQueue.shift();
+      if (!address) {
+        await sleep(1000);
+        continue;
+      }
+      try {
+        await refreshAlertBanner(address);
+      } catch (error) {
+        console.error("alert banner", error.message);
+      }
+    }
+  };
+  loop();
+}
+
+async function refreshAlertBanner(address) {
+  if (getSettings().telegramAlerts !== "1") return;
+  const token = getToken(address);
+  const banner = token?.banner_url || "";
+  if (!realBanner(banner)) return;
+  const messages = launchAlertMessages(address).filter((row) => row.banner_url !== banner);
+  if (!messages.length) return;
+  const launchedAt = Number(token.created_at) || 0;
+  const rival = listFundingsForDeployer(token.deployer)[0]?.label || "";
+  const links = tokenLinks(token.address, token.deployer, token);
+  const photoBuffer = await cardImage({
+    symbol: token.symbol,
+    name: token.name,
+    bannerUrl: banner,
+    logoUrl: token.logo_url || logoUrl(token.address),
+    marketCap: token.market_cap,
+    liquidityUsd: token.liquidity_usd,
+    volume24h: token.volume_24h,
+    priceChange24h: token.price_change_24h,
+    ageLabel: ageLabel(launchedAt),
+    createdLabel: eventStamp(launchedAt),
+  });
+  if (!photoBuffer) return;
+  const settings = getSettings();
+  const bot = String(settings.telegramBotToken || "").trim();
+  if (!bot) return;
+  for (const row of messages) {
+    const text = row.caption || caption({
+      emoji: "🚀",
+      title: "NEW LAUNCH",
+      symbol: token.symbol,
+      name: token.name,
+      market: token,
+      age: ageLabel(launchedAt),
+      eventAt: launchedAt,
+      detectedAt: Number(row.created_at) || launchedAt,
+      rival,
+      address: token.address,
+      links,
+    });
+    try {
+      await editTelegramPhoto(bot, row.chat_id, row.message_id, photoBuffer, captionWithinLimit(text), linkButtons(links));
+      markAlertBanner(row.id, banner);
+    } catch (error) {
+      console.error("alert banner", error.message);
+      markAlertBanner(row.id, banner);
+    }
+  }
+}
+
+async function editTelegramPhoto(token, chatId, messageId, png, captionText, buttons) {
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  form.append("message_id", String(messageId));
+  form.append("media", JSON.stringify({
+    type: "photo",
+    media: "attach://photo",
+    caption: captionText,
+    parse_mode: "HTML",
+  }));
+  if (buttons?.inline_keyboard?.length) form.append("reply_markup", JSON.stringify(buttons));
+  form.append("photo", new Blob([png], { type: "image/jpeg" }), "alert.jpg");
+  const response = await fetch(`https://api.telegram.org/bot${token}/editMessageMedia`, {
+    method: "POST",
+    body: form,
+    signal: AbortSignal.timeout(20000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data.ok === false) {
+    throw new Error(data.description || `Telegram rejected the photo update (${response.status})`);
+  }
+}
+
+onTokenBanner((address) => {
+  const key = String(address || "").toLowerCase();
+  if (key && !bannerQueue.includes(key)) bannerQueue.push(key);
+});

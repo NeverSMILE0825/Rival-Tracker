@@ -1,5 +1,5 @@
 import { getSettings, listBuyers, listTrackedTokens, saveBuyerTrades, saveSettings } from "./db.js";
-import { notifyBuyerTrades } from "./telegram.js";
+import { noteBuyerOnLaunch, notifyBuyerTrades } from "./telegram.js";
 import { formatSwapAmount, sleep } from "./util.js";
 
 const RPCS = ["https://rpc.mevblocker.io", "https://rpc.flashbots.net", "https://eth.drpc.org"];
@@ -269,7 +269,10 @@ async function tick() {
   const trades = await readRange(buyers, listTrackedTokens(), fromBlock, toBlock);
   const fresh = saveBuyerTrades(trades);
   saveSettings({ buyerSeenBlock: String(toBlock) });
-  if (fresh.length) notifyBuyerTrades(fresh);
+  if (fresh.length) {
+    notifyBuyerTrades(fresh);
+    noteBuyerOnLaunch(fresh);
+  }
 }
 
 export function startBuyerWatch() {

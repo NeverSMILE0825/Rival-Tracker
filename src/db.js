@@ -142,7 +142,27 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_buyer_trades_time ON buyer_trades(timestamp DESC);
+  CREATE INDEX IF NOT EXISTS idx_buyer_trades_token ON buyer_trades(token_address, timestamp);
+
+  CREATE TABLE IF NOT EXISTS alert_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_address TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    banner_url TEXT NOT NULL DEFAULT '',
+    caption TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_alert_messages_token ON alert_messages(token_address, kind);
 `);
+
+try {
+  db.exec("ALTER TABLE alert_messages ADD COLUMN caption TEXT NOT NULL DEFAULT ''");
+} catch {
+  /* the column is already there */
+}
 
 const DEFAULTS = {
   minFundingEth: "0.01",
@@ -1380,12 +1400,105 @@ export function setTokenLogo(address, url) {
   db.prepare("UPDATE tokens SET logo_url = ? WHERE address = ?").run(logo, String(address).toLowerCase());
 }
 
+const bannerListeners = [];
+
+export function onTokenBanner(listener) {
+  bannerListeners.push(listener);
+}
+
 export function setTokenBanner(address, url) {
   const banner = String(url || "").trim();
+  const key = String(address || "").toLowerCase();
   if (!banner.startsWith("https://")) return;
-  const current = db.prepare("SELECT banner_url FROM tokens WHERE address = ?").get(String(address).toLowerCase());
+  const current = db.prepare("SELECT banner_url FROM tokens WHERE address = ?").get(key);
   if (!current || current.banner_url === banner) return;
-  db.prepare("UPDATE tokens SET banner_url = ? WHERE address = ?").run(banner, String(address).toLowerCase());
+  db.prepare("UPDATE tokens SET banner_url = ? WHERE address = ?").run(banner, key);
+  for (const listener of bannerListeners) {
+    try {
+      listener(key, banner);
+    } catch (error) {
+      console.error("banner hook", error.message);
+    }
+  }
+}
+
+export function saveAlertMessage({ tokenAddress, chatId, messageId, kind, caption = "" }) {
+  const token = String(tokenAddress || "").toLowerCase();
+  const chat = String(chatId || "");
+  const id = Number(messageId) || 0;
+  if (!/^0x[a-f0-9]{40}$/.test(token) || !chat || !id) return;
+  db.prepare(
+    `INSERT INTO alert_messages(token_address, chat_id, message_id, kind, banner_url, caption, created_at)
+     VALUES(?, ?, ?, ?, '', ?, ?)`,
+  ).run(token, chat, id, kind || "launch", String(caption || ""), nowSec());
+}
+
+export function launchAlertMessages(tokenAddress) {
+  return db
+    .prepare("SELECT * FROM alert_messages WHERE token_address = ? AND kind = 'launch' ORDER BY id ASC")
+    .all(String(tokenAddress || "").toLowerCase());
+}
+
+export function markAlertBanner(id, banner) {
+  db.prepare("UPDATE alert_messages SET banner_url = ? WHERE id = ?").run(String(banner || ""), Number(id) || 0);
+}
+
+export function listTokenTouches(tokenAddress) {
+  return db
+    .prepare(
+      `SELECT t.side, t.timestamp, t.amount, b.label AS buyer_label
+       FROM buyer_trades t JOIN buyers b ON b.id = t.buyer_id
+       WHERE t.token_address = ?
+       ORDER BY t.timestamp ASC, t.id ASC
+       LIMIT 20`,
+    )
+    .all(String(tokenAddress || "").toLowerCase());
+}
+
+let dayboardCache = null;
+
+export function rivalDayboard() {
+  if (dayboardCache && Date.now() - dayboardCache.at < 20000) return dayboardCache.rows;
+  const since = nowSec() - 24 * 3600;
+  const offset = Number(getSettings().timezoneOffset);
+  const zone = Number.isFinite(offset) ? offset : 9;
+  const rows = db
+    .prepare(
+      `SELECT f.competitor_id AS rival, t.address, t.created_at, MIN(f.timestamp) AS funded_at,
+              EXISTS(SELECT 1 FROM token_paid p WHERE p.token_address = t.address) AS paid
+       FROM tokens t
+       JOIN fundings f ON f.deployer = t.deployer
+       WHERE t.created_at >= ?
+       GROUP BY f.competitor_id, t.address`,
+    )
+    .all(since);
+  const grouped = new Map();
+  for (const row of rows) {
+    const bag = grouped.get(row.rival) || { id: row.rival, launches: 0, paid: 0, gaps: [], hours: Array(24).fill(0) };
+    bag.launches += 1;
+    if (Number(row.paid)) bag.paid += 1;
+    const funded = Number(row.funded_at) || 0;
+    const created = Number(row.created_at) || 0;
+    if (funded && created >= funded && created - funded <= 48 * 3600) bag.gaps.push(created - funded);
+    if (created) bag.hours[new Date((created + zone * 3600) * 1000).getUTCHours()] += 1;
+    grouped.set(row.rival, bag);
+  }
+  const board = [...grouped.values()].map((bag) => {
+    const gaps = bag.gaps.slice().sort((a, b) => a - b);
+    const mid = Math.floor(gaps.length / 2);
+    const gap = gaps.length ? (gaps.length % 2 ? gaps[mid] : Math.round((gaps[mid - 1] + gaps[mid]) / 2)) : null;
+    let hour = null;
+    let best = 0;
+    bag.hours.forEach((count, index) => {
+      if (count > best) {
+        best = count;
+        hour = index;
+      }
+    });
+    return { id: bag.id, launches: bag.launches, paid: bag.paid, gap, hour: best ? hour : null };
+  });
+  dayboardCache = { at: Date.now(), rows: board };
+  return board;
 }
 
 export function savePaid(event) {
@@ -1615,6 +1728,7 @@ function loadSnapshotCounts() {
 
 export function snapshot() {
   const { deployerStatus, tokenStatus, trackedByRival } = loadSnapshotCounts();
+  const dayboard = new Map(rivalDayboard().map((row) => [row.id, row]));
   const competitors = listCompetitors().map((competitor) => {
     const wallets = deployerStatus.get(competitor.id) || {};
     const launched = tokenStatus.get(competitor.id) || {};
@@ -1627,6 +1741,7 @@ export function snapshot() {
       rugged: launched.rugged || 0,
       tokens,
       tracked: trackedByRival.get(competitor.id) || 0,
+      day: dayboard.get(competitor.id) || { launches: 0, paid: 0, gap: null, hour: null },
     };
   });
 

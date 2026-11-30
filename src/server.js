@@ -11,6 +11,7 @@ import {
   getCompetitor,
   listBuyerTradesByBuyer,
   listBuyerTradesInRange,
+  listTokenTouches,
   pageBuyerTrades,
   pageDeployers,
   getSettings,
@@ -34,7 +35,7 @@ import { headBlock } from "./chain.js";
 import { repairTokenLaunches } from "./relate.js";
 import { sendTrendSamples } from "./narrative.js";
 import { startTrendWatch, trendBoard } from "./trends.js";
-import { sendBuyerTest, sendTelegram, startBuyerInbox, startTelegramInbox } from "./telegram.js";
+import { sendBuyerTest, sendTelegram, startBannerWatch, startBuyerInbox, startTelegramInbox } from "./telegram.js";
 import { realBuyerProgress, realBuyerTrades } from "./realbuyers.js";
 import { ethToWei, normalizeAddress, nowSec, parseApiKeys, zonedUnix } from "./util.js";
 
@@ -56,6 +57,12 @@ function publicSnapshot() {
 
 app.get("/api/snapshot", (_req, res) => {
   res.json(publicSnapshot());
+});
+
+app.get("/api/tokens/:address/story", (req, res) => {
+  const address = normalizeAddress(req.params.address);
+  if (!address) return res.status(400).json({ error: "Enter a valid token address." });
+  res.json({ buyers: listTokenTouches(address) });
 });
 
 app.get("/api/tokens/:address/real-buyers/progress", (req, res) => {
@@ -562,6 +569,7 @@ app.listen(port, "127.0.0.1", () => {
   startTrendWatch();
   repairTokenLaunches().catch((error) => console.error("launch time", error.message));
   startTelegramInbox();
+  startBannerWatch();
   startBuyerInbox();
   warmScanRange().catch((error) => console.error("scan range", error.message));
   if (getSettings().live === "1") {
