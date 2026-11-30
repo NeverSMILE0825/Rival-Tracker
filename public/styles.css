@@ -286,6 +286,15 @@ td.paid-cell { white-space: nowrap; }
 .wallet-back { z-index: 52; overflow: auto; }
 .wallet-modal { overflow: visible; height: auto; }
 .wallet-modal .chart-stage { height: min(420px, calc(100vh - 430px)); min-height: 240px; }
+.time-modal { overflow: visible; height: auto; }
+.time-modal .chart-stage { height: min(460px, calc(100vh - 280px)); min-height: 280px; }
+.time-plot { width: 100%; height: 100%; display: block; }
+.time-bar.buy { fill: #3dd68c; }
+.time-bar.sell { fill: #ff5d73; }
+.time-slot { cursor: pointer; }
+.tick-row { display: flex; gap: 6px; }
+.tick-row input { width: 64px; }
+.tick-row select { width: 88px; }
 .wallet-stats { display: flex; gap: 8px; padding: 0 16px 8px; flex: none; }
 .wallet-stat { flex: 1; min-width: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px; background: #0c1016; }
 .wallet-stat span { display: block; color: var(--muted); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; font-weight: 700; }
@@ -444,6 +453,7 @@ tr.clickable:hover td { background: rgba(255,255,255,0.03); }
 .maker-cell a:hover { color: white; }
 .chart-back { position: fixed; inset: 0; background: rgba(0,0,0,0.62); display: grid; place-items: center; z-index: 46; padding: 18px; overscroll-behavior: none; }
 .chart-modal { width: min(1180px, 100%); }
+.buyers-modal.time-modal { overflow: visible; height: auto; }
 .chart-legend { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 0 16px 8px; flex: none; }
 .trade-filters { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; padding: 4px 16px 10px; flex: none; }
 .trade-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }

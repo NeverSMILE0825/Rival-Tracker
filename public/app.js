@@ -34,6 +34,7 @@ const state = {
   walletAxis: "amount",
   walletFilter: { side: "all", minEth: "", maxEth: "", start: "", end: "", query: "" },
   walletPicker: null,
+  timeChart: null,
 };
 
 const TITLES = {
@@ -309,6 +310,7 @@ function paint() {
   paintRealBuyers();
   paintBuyerChart();
   paintWalletChart();
+  paintTimeChart();
   if (state.route === "trends") ensureTrends();
 }
 
@@ -1087,15 +1089,21 @@ function buyerName(buyer) {
   return buyer.label || "No label";
 }
 
-function viewBuyers() {
-  const buyers = state.data.buyers || [];
-  const options = [`<option value="all">All buyers</option>`]
-    .concat(buyers.map((buyer) => `<option value="${buyer.id}" ${String(state.buyerFilter) === String(buyer.id) ? "selected" : ""}>${esc(buyerName(buyer))}</option>`))
+function buyerSelectOptions(selected) {
+  const buyers = state.data?.buyers || [];
+  return [`<option value="all"${selected === "all" || selected == null || selected === "" ? " selected" : ""}>All buyers</option>`]
+    .concat(
+      buyers.map((buyer) => `<option value="${buyer.id}" ${String(selected) === String(buyer.id) ? "selected" : ""}>${esc(buyerName(buyer))}</option>`),
+    )
     .join("");
+}
+
+function viewBuyers() {
   return `
     <div class="toolbar">
       <button class="btn primary" data-act="manage-buyers">Manage Buyers</button>
-      <select class="search" data-act="buyer-filter" style="width:180px">${options}</select>
+      <select class="search" data-act="buyer-filter" style="width:180px">${buyerSelectOptions(state.buyerFilter)}</select>
+      <button class="btn" data-act="time-chart">Time Chart</button>
       <input class="search" data-act="query" placeholder="Search token, buyer, transaction" value="${esc(state.query)}" />
     </div>
     <div class="section-label section-gap">Trades</div>
@@ -3203,6 +3211,335 @@ function paintWalletChart() {
   placeOpenPicker();
 }
 
+function emptyTimeChart() {
+  const end = Math.floor(Date.now() / 1000);
+  return {
+    buyer: state.buyerFilter || "all",
+    axis: "count",
+    tick: "1",
+    tickUnit: "h",
+    start: end - 24 * 3600,
+    end,
+    trades: [],
+    truncated: false,
+    loading: true,
+    error: "",
+    picker: null,
+  };
+}
+
+function timeTickSeconds(chart) {
+  const count = Math.max(1, Math.floor(Number(chart.tick) || 1));
+  const unit = chart.tickUnit === "m" ? 60 : chart.tickUnit === "d" ? 86400 : 3600;
+  return count * unit;
+}
+
+function tradeEthAmount(trade) {
+  if (trade.amount_wei) {
+    try {
+      const value = Number(BigInt(trade.amount_wei)) / 1e18;
+      if (Number.isFinite(value) && value > 0) return value;
+    } catch {
+      /* use the decimal amount */
+    }
+  }
+  const amount = Number(trade.amount);
+  return Number.isFinite(amount) && amount > 0 ? amount : 0;
+}
+
+function timeBuckets(chart) {
+  const step = timeTickSeconds(chart);
+  const start = Number(chart.start) || 0;
+  const end = Number(chart.end) || 0;
+  if (!start || !end || end <= start) return { error: "End time must be after the start.", buckets: [], step };
+  const offset = zoneOffset() * 3600;
+  const first = Math.floor((start + offset) / step) * step - offset;
+  const last = Math.floor((end + offset) / step) * step - offset;
+  const count = Math.floor((last - first) / step) + 1;
+  if (count > 240) {
+    return { error: `${count.toLocaleString()} buckets in this range. Use a wider tick or a shorter range.`, buckets: [], step };
+  }
+  const buckets = Array.from({ length: count }, (_, index) => ({
+    start: first + index * step,
+    buys: 0,
+    sells: 0,
+    buyEth: 0,
+    sellEth: 0,
+  }));
+  for (const trade of chart.trades || []) {
+    const time = Number(trade.timestamp) || 0;
+    if (time < start || time > end) continue;
+    const index = Math.floor((time - first) / step);
+    const bucket = buckets[index];
+    if (!bucket) continue;
+    const eth = tradeEthAmount(trade);
+    if (trade.side === "sell") {
+      bucket.sells += 1;
+      bucket.sellEth += eth;
+    } else {
+      bucket.buys += 1;
+      bucket.buyEth += eth;
+    }
+  }
+  return { buckets, step };
+}
+
+function timeValue(bucket, axis, side) {
+  if (axis === "amount") return side === "sell" ? bucket.sellEth : bucket.buyEth;
+  return side === "sell" ? bucket.sells : bucket.buys;
+}
+
+function timeYLabel(value, amount) {
+  if (!amount) return Math.round(value).toLocaleString();
+  return formatEthNumber(value);
+}
+
+function timeChartSvg(chart) {
+  const width = CHART.width;
+  const height = 460;
+  const pad = { l: 78, r: 24, t: 16, b: 56 };
+  const built = timeBuckets(chart);
+  if (chart.loading) {
+    return `<svg class="time-plot" viewBox="0 0 ${width} ${height}" role="img"><text x="${width / 2}" y="${height / 2}" text-anchor="middle" class="chart-label">Loading trades</text></svg>`;
+  }
+  if (chart.error || built.error || !built.buckets.length) {
+    return `<svg class="time-plot" viewBox="0 0 ${width} ${height}" role="img"><text x="${width / 2}" y="${height / 2}" text-anchor="middle" class="chart-label">${esc(chart.error || built.error || "No trades in this range")}</text></svg>`;
+  }
+  const amount = chart.axis === "amount";
+  const buckets = built.buckets;
+  let maxY = 1;
+  for (const bucket of buckets) {
+    maxY = Math.max(maxY, timeValue(bucket, chart.axis, "buy"), timeValue(bucket, chart.axis, "sell"));
+  }
+  maxY *= 1.08;
+  const plotW = width - pad.l - pad.r;
+  const plotH = height - pad.t - pad.b;
+  const slot = plotW / buckets.length;
+  const gap = Math.min(8, slot * 0.22);
+  const barW = Math.max(1.2, (slot - gap) / 2);
+  const yOf = (value) => pad.t + (1 - value / maxY) * plotH;
+  const base = height - pad.b;
+  const grid = [];
+  const yLabels = [];
+  for (let step = 0; step <= 4; step += 1) {
+    const value = (maxY * step) / 4;
+    const y = yOf(value);
+    grid.push(`<line x1="${pad.l}" y1="${y}" x2="${width - pad.r}" y2="${y}" class="chart-grid"/>`);
+    yLabels.push(`<text x="${pad.l - 8}" y="${y + 4}" text-anchor="end" class="chart-label">${esc(timeYLabel(value, amount))}</text>`);
+  }
+  const labelEvery = Math.max(1, Math.ceil(buckets.length / 8));
+  const marks = buckets.map((bucket, index) => {
+    const x = pad.l + index * slot + gap / 2;
+    const buy = timeValue(bucket, chart.axis, "buy");
+    const sell = timeValue(bucket, chart.axis, "sell");
+    const buyH = (buy / maxY) * plotH;
+    const sellH = (sell / maxY) * plotH;
+    const label = index % labelEvery === 0
+      ? `<text x="${x + barW}" y="${base + 18}" text-anchor="middle" class="chart-label">${esc(walletTimeLabel(bucket.start, built.step * labelEvery))}</text>`
+      : "";
+    return `<g class="time-slot" data-index="${index}">
+      <rect x="${pad.l + index * slot}" y="${pad.t}" width="${slot}" height="${plotH}" fill="transparent"/>
+      ${buy > 0 ? `<rect class="time-bar buy" x="${x}" y="${base - buyH}" width="${barW}" height="${buyH}" rx="2"/>` : ""}
+      ${sell > 0 ? `<rect class="time-bar sell" x="${x + barW}" y="${base - sellH}" width="${barW}" height="${sellH}" rx="2"/>` : ""}
+      ${label}
+    </g>`;
+  }).join("");
+  const axisName = amount ? "Amount (ETH)" : "Count";
+  return `<svg class="time-plot" viewBox="0 0 ${width} ${height}" role="img" aria-label="Buy and sell distribution">
+    ${grid.join("")}
+    ${yLabels.join("")}
+    ${marks}
+    <text x="${(pad.l + width - pad.r) / 2}" y="${height - 8}" text-anchor="middle" class="chart-axis">Time (${esc(zoneLabel())}) · ${esc(timeTickLabel(chart))}</text>
+    <text x="16" y="${(pad.t + base) / 2}" text-anchor="middle" class="chart-axis" transform="rotate(-90 16 ${(pad.t + base) / 2})">${esc(axisName)}</text>
+    <line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${base}" class="chart-axis-line"/>
+    <line x1="${pad.l}" y1="${base}" x2="${width - pad.r}" y2="${base}" class="chart-axis-line"/>
+  </svg>`;
+}
+
+function timeTickLabel(chart) {
+  const count = Math.max(1, Math.floor(Number(chart.tick) || 1));
+  const unit = chart.tickUnit === "m" ? "minute" : chart.tickUnit === "d" ? "day" : "hour";
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+}
+
+function timeTipHtml(bucket, chart) {
+  const end = bucket.start + timeTickSeconds(chart);
+  return `<div class="chart-tip-kicker">Time chart</div>
+    <div class="chart-tip-title"><b>${esc(formatExact(bucket.start))}</b></div>
+    <p class="chart-tip-name">${esc(formatExact(end))} ${esc(zoneLabel())}</p>
+    <dl>
+      <dt>Buys</dt><dd>${bucket.buys.toLocaleString()} · ${esc(formatEthNumber(bucket.buyEth))} ETH</dd>
+      <dt>Sells</dt><dd>${bucket.sells.toLocaleString()} · ${esc(formatEthNumber(bucket.sellEth))} ETH</dd>
+    </dl>`;
+}
+
+function timeWhen(key, label) {
+  const chart = state.timeChart;
+  const unix = chart?.[key];
+  const parts = unixParts(unix);
+  const open = chart?.picker?.key === key;
+  const month = open ? chart.picker.month : String(parts?.date || zonedToday()).slice(0, 7);
+  const [year, part] = month.split("-").map(Number);
+  const today = zonedToday();
+  const cells = calendarCells(month, parts?.date || "");
+  const days = cells
+    .map((cell) => {
+      const classes = ["cal-day", cell.outside ? "out" : "", cell.iso === today ? "today" : "", cell.selected ? "on" : ""].filter(Boolean).join(" ");
+      return `<button type="button" class="${classes}" data-act="time-day" data-key="${key}" data-day="${esc(cell.iso)}">${cell.day}</button>`;
+    })
+    .join("");
+  const clock = parts ? `${pad2(parts.h)}:${pad2(parts.m)}:${pad2(parts.s)}` : "00:00:00";
+  const shown = parts ? dateText(parts.date) : "Choose";
+  const now = key === "end" ? `<button type="button" class="btn" data-act="time-now">Now</button>` : "";
+  return `<div class="trade-field wallet-when"><span>${esc(label)}</span><div class="when"><div class="picker ${open ? "open" : ""}" data-key="${key}">
+    <button type="button" class="picker-value" data-act="time-open" data-key="${key}">
+      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M3 10h18M8 3v4M16 3v4"/></svg>
+      <b>${esc(shown)}</b><span class="picker-clock-label">${esc(parts ? clock : "")}</span>
+    </button>
+    <div class="picker-pop" role="dialog" aria-label="${esc(label)}"${open ? "" : " hidden"}>
+      <div class="picker-head">
+        <button type="button" class="icon-btn" data-act="time-month" data-key="${key}" data-delta="-1" aria-label="Previous month">‹</button>
+        <b>${esc(MONTHS[part - 1] || "")} ${esc(year || "")}</b>
+        <button type="button" class="icon-btn" data-act="time-month" data-key="${key}" data-delta="1" aria-label="Next month">›</button>
+      </div>
+      <div class="cal-grid">${["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map((day) => `<span class="cal-dow">${day}</span>`).join("")}</div>
+      <div class="cal-grid">${days}</div>
+      <div class="picker-clock">
+        <label>Hour<input data-act="time-part" data-key="${key}" data-max="23" inputmode="numeric" maxlength="2" value="${esc(pad2(parts?.h || 0))}" /></label>
+        <span>:</span>
+        <label>Min<input data-act="time-part" data-key="${key}" data-max="59" inputmode="numeric" maxlength="2" value="${esc(pad2(parts?.m || 0))}" /></label>
+        <span>:</span>
+        <label>Sec<input data-act="time-part" data-key="${key}" data-max="59" inputmode="numeric" maxlength="2" value="${esc(pad2(parts?.s || 0))}" /></label>
+      </div>
+      <div class="picker-foot">${now}</div>
+    </div>
+  </div></div></div>`;
+}
+
+function timeChartSignature() {
+  const chart = state.timeChart;
+  if (!chart) return "";
+  return JSON.stringify({
+    buyer: chart.buyer,
+    axis: chart.axis,
+    tick: chart.tick,
+    tickUnit: chart.tickUnit,
+    start: chart.start,
+    end: chart.end,
+    loading: chart.loading,
+    error: chart.error || "",
+    count: (chart.trades || []).length,
+    truncated: chart.truncated,
+    picker: chart.picker ? { key: chart.picker.key, month: chart.picker.month } : null,
+  });
+}
+
+function paintTimeChart() {
+  let root = document.getElementById("time-chart");
+  const chart = state.timeChart;
+  if (!chart) {
+    root?.remove();
+    return;
+  }
+  const signature = timeChartSignature();
+  if (!root) {
+    root = document.createElement("div");
+    root.id = "time-chart";
+    document.body.appendChild(root);
+  }
+  if (root.dataset.sig === signature) return;
+  const field = document.activeElement;
+  const typing = field && root.contains(field) && field.matches("input");
+  const typingAct = typing ? field.dataset.act || "" : "";
+  const typingKey = typing ? field.dataset.key || "" : "";
+  const caret = typing && typeof field.selectionStart === "number" ? field.selectionStart : null;
+  root.dataset.sig = signature;
+  const amount = chart.axis === "amount";
+  const note = chart.truncated ? "The first 20,000 trades in this range are counted." : "Each bar is one tick. Green is buys, red is sells.";
+  root.innerHTML = `<div class="chart-back time-back"><section class="buyers-modal chart-modal time-modal" role="dialog" aria-modal="true" aria-label="Time chart">
+    <div class="buyers-head">
+      <div><h3>Time chart</h3><p class="muted">${esc(note)}</p></div>
+      <button class="icon-close" data-act="close-time" aria-label="Close">×</button>
+    </div>
+    <div class="trade-filters">
+      <label class="trade-field"><span>Buyer</span><select data-act="time-buyer">${buyerSelectOptions(chart.buyer)}</select></label>
+      <div class="trade-field"><span>Y axis</span><div class="chips">
+        <button type="button" class="chip ${amount ? "" : "on"}" data-act="time-axis" data-axis="count">Count</button>
+        <button type="button" class="chip ${amount ? "on" : ""}" data-act="time-axis" data-axis="amount">Amount</button>
+      </div></div>
+      <label class="trade-field"><span>Tick</span><span class="tick-row"><input data-act="time-tick" inputmode="numeric" value="${esc(chart.tick)}" /><select data-act="time-tick-unit" aria-label="Tick unit">
+        <option value="m" ${chart.tickUnit === "m" ? "selected" : ""}>min</option>
+        <option value="h" ${chart.tickUnit === "h" ? "selected" : ""}>hour</option>
+        <option value="d" ${chart.tickUnit === "d" ? "selected" : ""}>day</option>
+      </select></span></label>
+      ${timeWhen("start", "From")}
+      ${timeWhen("end", "To")}
+    </div>
+    <div class="chart-legend"><span class="chart-key"><i class="wallet-dot buy"></i><b>Buy</b></span><span class="chart-key"><i class="wallet-dot sell"></i><b>Sell</b></span><span class="chart-key"><span>${amount ? "Bar height is ETH amount" : "Bar height is the number of trades"} · ${esc(timeTickLabel(chart))} ticks</span></span></div>
+    <div class="chart-stage">${timeChartSvg(chart)}</div>
+  </section></div>`;
+  if (typingAct) {
+    const next = [...root.querySelectorAll(`[data-act="${CSS.escape(typingAct)}"]`)].find((node) => !typingKey || node.dataset.key === typingKey);
+    if (next) {
+      next.focus();
+      if (caret != null && next.setSelectionRange) next.setSelectionRange(caret, caret);
+    }
+  }
+  placeOpenPicker();
+}
+
+let timeLoad = 0;
+let timeReload = 0;
+
+async function loadTimeChart() {
+  const chart = state.timeChart;
+  if (!chart) return;
+  if (!chart.start || !chart.end || Number(chart.end) <= Number(chart.start)) {
+    chart.loading = false;
+    chart.trades = [];
+    chart.error = "";
+    paintTimeChart();
+    return;
+  }
+  const token = ++timeLoad;
+  chart.loading = true;
+  chart.error = "";
+  paintTimeChart();
+  try {
+    const params = new URLSearchParams({ from: String(chart.start), to: String(chart.end) });
+    if (chart.buyer && chart.buyer !== "all") params.set("buyer", String(chart.buyer));
+    const body = await api(`/api/buyer-trades?${params}`);
+    if (token !== timeLoad || !state.timeChart) return;
+    state.timeChart.trades = body.trades || [];
+    state.timeChart.truncated = Boolean(body.truncated);
+    state.timeChart.loading = false;
+    state.timeChart.error = "";
+  } catch (error) {
+    if (token !== timeLoad || !state.timeChart) return;
+    state.timeChart.trades = [];
+    state.timeChart.loading = false;
+    state.timeChart.error = error.message;
+  }
+  paintTimeChart();
+}
+
+function scheduleTimeLoad() {
+  clearTimeout(timeReload);
+  timeReload = setTimeout(() => loadTimeChart(), 280);
+}
+
+function onTimeHover(event) {
+  const slot = event.target.closest?.(".time-slot");
+  if (!slot || !state.timeChart) {
+    hideChartTipSoon();
+    return;
+  }
+  const built = timeBuckets(state.timeChart);
+  const bucket = built.buckets[Number(slot.dataset.index)];
+  if (!bucket) return;
+  showChartTip(timeTipHtml(bucket, state.timeChart), slot);
+}
+
 function scheduleWalletPaint() {
   if (walletPaintFrame) return;
   walletPaintFrame = requestAnimationFrame(() => {
@@ -3444,6 +3781,7 @@ async function loadBuyerChart(address) {
 }
 
 function onChartHover(event) {
+  if (event.target.closest?.("#time-chart")) return onTimeHover(event);
   if (event.target.closest?.("#chart-tip")) {
     clearTimeout(chartTipTimer);
     return;
@@ -3715,6 +4053,45 @@ function onInput(event) {
     syncWalletChart();
     return;
   }
+  if (event.target.dataset.act === "time-buyer") {
+    if (!state.timeChart) return;
+    state.timeChart.buyer = event.target.value || "all";
+    scheduleTimeLoad();
+    return;
+  }
+  if (event.target.dataset.act === "time-tick" || event.target.dataset.act === "time-tick-unit") {
+    if (!state.timeChart) return;
+    if (event.target.dataset.act === "time-tick") {
+      const digits = event.target.value.replace(/\D/g, "").slice(0, 4);
+      event.target.value = digits;
+      state.timeChart.tick = digits;
+    } else {
+      const unit = event.target.value;
+      state.timeChart.tickUnit = unit === "m" || unit === "d" ? unit : "h";
+    }
+    paintTimeChart();
+    return;
+  }
+  if (event.target.dataset.act === "time-part") {
+    if (!state.timeChart) return;
+    const input = event.target;
+    const max = Number(input.dataset.max) || 59;
+    const digits = input.value.replace(/\D/g, "").slice(0, 2);
+    input.value = digits && Number(digits) > max ? String(max) : digits;
+    const picker = input.closest(".picker");
+    const key = picker?.dataset.key === "end" ? "end" : "start";
+    const parts = [...(picker?.querySelectorAll("[data-act=time-part]") || [])].map((node) => Number(node.value) || 0);
+    const selected = unixParts(state.timeChart[key]);
+    const date = selected?.date || "";
+    const clock = parts.map((part) => pad2(part)).join(":");
+    const label = picker?.querySelector(".picker-clock-label");
+    if (label && date) label.textContent = clock;
+    if (date) {
+      state.timeChart[key] = partsToUnix(date, parts[0], parts[1], parts[2]);
+      scheduleTimeLoad();
+    }
+    return;
+  }
   if (event.target.dataset.act === "trade-buyer") {
     state.tradeFilter.address = event.target.value.trim();
     resetTradeView();
@@ -3870,6 +4247,11 @@ async function runConfirm() {
 }
 
 async function onClick(event) {
+  if (event.target.classList?.contains("time-back")) {
+    state.timeChart = null;
+    paintTimeChart();
+    return;
+  }
   if (event.target.classList?.contains("wallet-back")) {
     state.walletChart = null;
     state.walletPicker = null;
@@ -3906,6 +4288,10 @@ async function onClick(event) {
       state.forceView = false;
     }
   }
+  if (state.timeChart?.picker && !event.target.closest("#time-chart .picker")) {
+    state.timeChart.picker = null;
+    paintTimeChart();
+  }
   if (state.walletPicker && !event.target.closest("#wallet-chart .picker")) {
     state.walletPicker = null;
     paintWalletChart();
@@ -3915,6 +4301,7 @@ async function onClick(event) {
   if (act === "real-from" || act === "real-to" || act === "real-from-unit" || act === "real-to-unit") return;
   if (act === "trade-address" || act === "trade-min" || act === "trade-max" || act === "trade-buyer") return;
   if (act === "wallet-query" || act === "wallet-min" || act === "wallet-max" || act === "wallet-part") return;
+  if (act === "time-tick" || act === "time-part" || act === "time-buyer" || act === "time-tick-unit") return;
   if (act === "trade-side") {
     const side = button.dataset.side;
     state.tradeFilter.side = side === "buy" || side === "sell" ? side : "all";
@@ -3956,6 +4343,61 @@ async function onClick(event) {
   if (act === "close-chart") {
     state.buyerChart = null;
     paintBuyerChart();
+    return;
+  }
+  if (act === "time-chart") {
+    state.timeChart = emptyTimeChart();
+    paintTimeChart();
+    loadTimeChart();
+    return;
+  }
+  if (act === "close-time") {
+    state.timeChart = null;
+    hideChartTip();
+    paintTimeChart();
+    return;
+  }
+  if (act === "time-axis") {
+    if (!state.timeChart) return;
+    state.timeChart.axis = button.dataset.axis === "amount" ? "amount" : "count";
+    paintTimeChart();
+    return;
+  }
+  if (act === "time-open") {
+    if (!state.timeChart) return;
+    const key = button.dataset.key === "end" ? "end" : "start";
+    const same = state.timeChart.picker?.key === key;
+    if (same) state.timeChart.picker = null;
+    else {
+      const parts = unixParts(state.timeChart[key]);
+      state.timeChart.picker = { key, month: String(parts?.date || zonedToday()).slice(0, 7) };
+    }
+    paintTimeChart();
+    return;
+  }
+  if (act === "time-month") {
+    if (!state.timeChart?.picker) return;
+    state.timeChart.picker.month = shiftMonth(state.timeChart.picker.month, Number(button.dataset.delta) || 0);
+    paintTimeChart();
+    return;
+  }
+  if (act === "time-day") {
+    if (!state.timeChart) return;
+    const key = button.dataset.key === "end" ? "end" : "start";
+    const parts = unixParts(state.timeChart[key]);
+    state.timeChart[key] = partsToUnix(button.dataset.day, parts?.h || 0, parts?.m || 0, parts?.s || 0);
+    state.timeChart.picker = { key, month: String(button.dataset.day || "").slice(0, 7) };
+    paintTimeChart();
+    scheduleTimeLoad();
+    return;
+  }
+  if (act === "time-now") {
+    if (!state.timeChart) return;
+    state.timeChart.end = Math.floor(Date.now() / 1000);
+    const parts = unixParts(state.timeChart.end);
+    state.timeChart.picker = state.timeChart.picker?.key === "end" ? { key: "end", month: String(parts?.date || zonedToday()).slice(0, 7) } : state.timeChart.picker;
+    paintTimeChart();
+    scheduleTimeLoad();
     return;
   }
   if (act === "close-wallet") {

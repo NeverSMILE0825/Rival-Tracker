@@ -10,6 +10,7 @@ import {
   getBuyer,
   getCompetitor,
   listBuyerTradesByBuyer,
+  listBuyerTradesInRange,
   getSettings,
   listCompetitors,
   listTokenAddresses,
@@ -173,6 +174,21 @@ app.patch("/api/buyers/:id", (req, res) => {
     }
     res.status(500).json({ error: error.message });
   }
+});
+
+app.get("/api/buyer-trades", (req, res) => {
+  const from = Number(req.query.from);
+  const to = Number(req.query.to);
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) {
+    return res.status(400).json({ error: "Choose a start and an end time." });
+  }
+  if (to - from > 370 * 86400) return res.status(400).json({ error: "Choose a range of a year or less." });
+  const buyer = Number(req.query.buyer);
+  const buyerId = Number.isInteger(buyer) && buyer > 0 ? buyer : 0;
+  if (buyerId && !getBuyer(buyerId)) return res.status(404).json({ error: "Buyer not found." });
+  const rows = listBuyerTradesInRange({ buyerId, from, to, limit: 20001 });
+  const truncated = rows.length > 20000;
+  res.json({ trades: truncated ? rows.slice(0, 20000) : rows, truncated });
 });
 
 app.get("/api/buyers/:id/trades", (req, res) => {
