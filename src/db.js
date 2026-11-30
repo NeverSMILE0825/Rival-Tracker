@@ -117,6 +117,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_tokens_status ON tokens(status);
   CREATE INDEX IF NOT EXISTS idx_token_pairs_token ON token_pairs(token_address);
   CREATE INDEX IF NOT EXISTS idx_deployers_status ON deployers(status);
+  CREATE INDEX IF NOT EXISTS idx_deployers_funded ON deployers(status, first_funded_at);
 
   CREATE TABLE IF NOT EXISTS buyers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1457,6 +1458,13 @@ export function listTokenTouches(tokenAddress) {
 
 let dayboardCache = null;
 
+function medianSeconds(values) {
+  if (!values.length) return null;
+  const gaps = values.slice().sort((a, b) => a - b);
+  const mid = Math.floor(gaps.length / 2);
+  return gaps.length % 2 ? gaps[mid] : Math.round((gaps[mid - 1] + gaps[mid]) / 2);
+}
+
 export function rivalDayboard() {
   if (dayboardCache && Date.now() - dayboardCache.at < 20000) return dayboardCache.rows;
   const since = nowSec() - 24 * 3600;
@@ -1473,20 +1481,24 @@ export function rivalDayboard() {
     )
     .all(since);
   const grouped = new Map();
+  const tokens = new Map();
   for (const row of rows) {
     const bag = grouped.get(row.rival) || { id: row.rival, launches: 0, paid: 0, gaps: [], hours: Array(24).fill(0) };
     bag.launches += 1;
     if (Number(row.paid)) bag.paid += 1;
     const funded = Number(row.funded_at) || 0;
     const created = Number(row.created_at) || 0;
-    if (funded && created >= funded && created - funded <= 48 * 3600) bag.gaps.push(created - funded);
+    const gap = funded && created >= funded && created - funded <= 48 * 3600 ? created - funded : null;
+    if (gap != null) bag.gaps.push(gap);
     if (created) bag.hours[new Date((created + zone * 3600) * 1000).getUTCHours()] += 1;
     grouped.set(row.rival, bag);
+    const address = String(row.address || "").toLowerCase();
+    const seen = tokens.get(address) || { paid: 0, gap: null };
+    seen.paid = seen.paid || Number(row.paid);
+    if (gap != null && (seen.gap == null || gap < seen.gap)) seen.gap = gap;
+    tokens.set(address, seen);
   }
   const board = [...grouped.values()].map((bag) => {
-    const gaps = bag.gaps.slice().sort((a, b) => a - b);
-    const mid = Math.floor(gaps.length / 2);
-    const gap = gaps.length ? (gaps.length % 2 ? gaps[mid] : Math.round((gaps[mid - 1] + gaps[mid]) / 2)) : null;
     let hour = null;
     let best = 0;
     bag.hours.forEach((count, index) => {
@@ -1495,10 +1507,68 @@ export function rivalDayboard() {
         hour = index;
       }
     });
-    return { id: bag.id, launches: bag.launches, paid: bag.paid, gap, hour: best ? hour : null };
+    return { id: bag.id, launches: bag.launches, paid: bag.paid, gap: medianSeconds(bag.gaps), hour: best ? hour : null };
   });
-  dayboardCache = { at: Date.now(), rows: board };
+  const nights = [...tokens.values()];
+  dayboardCache = {
+    at: Date.now(),
+    rows: board,
+    summary: {
+      launches: nights.length,
+      paid: nights.filter((token) => token.paid).length,
+      gap: medianSeconds(nights.map((token) => token.gap).filter((gap) => gap != null)),
+    },
+  };
   return board;
+}
+
+let deskCache = null;
+
+export function overviewDesk() {
+  if (deskCache && Date.now() - deskCache.at < 15000) return deskCache.desk;
+  rivalDayboard();
+  const summary = dayboardCache?.summary || { launches: 0, paid: 0, gap: null };
+  const since = nowSec() - 24 * 3600;
+  const buys = Number(db.prepare("SELECT COUNT(*) AS n FROM buyer_trades WHERE timestamp >= ?").get(since).n);
+  const rivals = new Map(listCompetitors().map((rival) => [rival.id, rival]));
+  const ranked = (dayboardCache?.rows || []).slice().sort((a, b) => b.launches - a.launches || a.id - b.id);
+  const top = ranked.find((row) => row.launches > 0);
+  const rival = top ? rivals.get(top.id) : null;
+  const fresh = db
+    .prepare(
+      `SELECT d.address, d.first_funded_at AS at, d.eth_balance_wei AS balance, d.tx_count,
+              f.value_wei AS wei, f.tx_hash, f.funder, c.label AS rival, c.color, c.id AS rival_id
+       FROM deployers d
+       JOIN fundings f ON f.id = (
+         SELECT id FROM fundings WHERE deployer = d.address ORDER BY timestamp ASC, id ASC LIMIT 1
+       )
+       JOIN competitors c ON c.id = f.competitor_id
+       WHERE d.status = 'waiting' AND d.first_funded_at >= ?
+       ORDER BY d.first_funded_at DESC
+       LIMIT 12`,
+    )
+    .all(since);
+  const touched = db
+    .prepare(
+      `SELECT b.token_address AS address, y.label AS label
+       FROM buyer_trades b
+       JOIN buyers y ON y.id = b.buyer_id
+       WHERE b.id IN (SELECT MAX(id) FROM buyer_trades GROUP BY token_address)`,
+    )
+    .all();
+  const desk = {
+    launches: summary.launches,
+    paid: summary.paid,
+    gap: summary.gap,
+    buys,
+    hot: rival
+      ? { id: rival.id, label: rival.label, color: rival.color, launches: top.launches, hour: top.hour }
+      : null,
+    fresh,
+    touched,
+  };
+  deskCache = { at: Date.now(), desk };
+  return desk;
 }
 
 export function savePaid(event) {
@@ -1811,6 +1881,7 @@ export function snapshot() {
   const extra = etherscanKeys.length > preview.length ? ` +${etherscanKeys.length - preview.length} more` : "";
   return {
     competitors,
+    desk: overviewDesk(),
     buyers: listBuyers(),
     buyerTradeCount: Number(db.prepare("SELECT COUNT(*) AS n FROM buyer_trades").get().n),
     deployers,

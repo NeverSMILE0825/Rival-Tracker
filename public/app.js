@@ -40,7 +40,7 @@ const state = {
 };
 
 const TITLES = {
-  overview: ["Overview", "Waiting wallets, latest launches, and recent activity."],
+  overview: ["Overview", "What launched, which rival is active, and which wallets are still waiting."],
   waiting: ["Waiting to launch", "Fresh wallets that received ETH from a rival and have not deployed a token."],
   tokens: ["Tokens", "Tokens deployed by those funded wallets, with pool, liquidity, and Dextools."],
   rivals: ["Rivals", "Add, rename, or remove the wallets you want to follow."],
@@ -464,83 +464,121 @@ function paintView() {
 }
 
 function viewOverview() {
-  const counts = state.data.counts;
-  const waiting = state.data.deployers
-    .filter((wallet) => wallet.status === "waiting")
-    .sort((a, b) => Number(b.first_funded_at) - Number(a.first_funded_at))
-    .slice(0, 8);
-  const tokens = [...state.data.tokens].sort((a, b) => Number(launchedAt(b)) - Number(launchedAt(a))).slice(0, 8);
-  const events = state.data.events || [];
+  const desk = state.data.desk || { launches: 0, paid: 0, gap: null, buys: 0, hot: null, fresh: [], touched: [] };
+  const launches = Number(desk.launches) || 0;
+  const paid = launches ? `${Math.round((Number(desk.paid) || 0) / launches * 100)}%` : "—";
+  const gap = Number.isFinite(Number(desk.gap)) && Number(desk.gap) > 0 ? spanPhrase(desk.gap) : "—";
+  const rivals = [...(state.data.competitors || [])].sort((a, b) => {
+    const diff = (Number(b.day?.launches) || 0) - (Number(a.day?.launches) || 0);
+    return diff || String(a.label).localeCompare(String(b.label));
+  });
+  const tokens = [...(state.data.tokens || [])].sort((a, b) => Number(launchedAt(b)) - Number(launchedAt(a))).slice(0, 12);
+  const buyers = new Map((desk.touched || []).map((row) => [String(row.address || "").toLowerCase(), row.label || ""]));
   return `
     <div class="overview">
-      <section class="stats">
-        ${stat("Waiting", counts.waiting)}
-        ${stat("Live", counts.live)}
-        ${stat("Rugged", counts.rugged)}
-        ${stat("Liquidity", formatUsd(counts.liquidity))}
-        ${stat("Checking", counts.queued)}
+      <section class="desk-tonight">
+        <div class="desk-stats">
+          ${deskStat("Launches", launches.toLocaleString(), "Last 24 hours")}
+          ${deskStat("Paid", paid, "Paid or Nitro")}
+          ${deskStat("Funding gap", gap, "Usual time to launch")}
+          ${deskStat("Watched buys", Number(desk.buys || 0).toLocaleString(), "Last 24 hours")}
+        </div>
+        ${deskHot(desk.hot)}
       </section>
       <div class="overview-board">
         <section class="card">
           <div class="panel-head">
-            <h3>Fresh wallets</h3>
-            <button class="panel-link" type="button" data-act="route" data-route="waiting">Open</button>
+            <div><h3>Rivals tonight</h3><p class="desk-note">Last 24 hours</p></div>
+            <button class="panel-link" type="button" data-act="route" data-route="rivals">Rivals</button>
           </div>
           <div class="ov-scroll">
-            ${waiting.length ? waiting.map(walletLine).join("") : `<p class="muted">No wallets are waiting.</p>`}
+            ${rivals.length ? rivals.map(deskRival).join("") : `<p class="muted">No rivals yet.</p>`}
+          </div>
+        </section>
+        <section class="card desk-main">
+          <div class="panel-head">
+            <div><h3>Just launched</h3><p class="desk-note">Newest tokens, with what happened after funding</p></div>
+            <button class="panel-link" type="button" data-act="desk-tokens">Tokens</button>
+          </div>
+          <div class="ov-scroll">
+            ${tokens.length ? tokens.map((token) => deskLaunch(token, buyers)).join("") : `<p class="muted">No tokens yet.</p>`}
           </div>
         </section>
         <section class="card">
           <div class="panel-head">
-            <h3>Latest tokens</h3>
-            <button class="panel-link" type="button" data-act="route" data-route="tokens">Open</button>
+            <div><h3>About to launch</h3><p class="desk-note">Funded in the last 24 hours, still waiting</p></div>
+            <button class="panel-link" type="button" data-act="desk-waiting">Waiting</button>
           </div>
           <div class="ov-scroll">
-            ${tokens.length ? tokens.map(tokenLine).join("") : `<p class="muted">No tokens yet.</p>`}
-          </div>
-        </section>
-        <section class="card">
-          <div class="panel-head">
-            <h3>Activity${counts.unseen ? ` <span class="pill live">${esc(counts.unseen)}</span>` : ""}</h3>
-            <button class="panel-link" type="button" data-act="read">Mark read</button>
-          </div>
-          <div class="ov-scroll">
-            ${
-              events.length
-                ? events
-                    .map(
-                      (event) =>
-                        `<div class="ov-event ${event.seen ? "" : "unseen"}"><b>${esc(event.kind)}</b><span>${esc(event.message)}</span><small>${esc(formatAge(event.created_at))}</small></div>`,
-                    )
-                    .join("")
-                : `<p class="muted">Scans write a line here when a wallet is funded or a token launches.</p>`
-            }
+            ${(desk.fresh || []).length ? desk.fresh.map(deskFresh).join("") : `<p class="muted">No wallet funded in the last 24 hours is still waiting.</p>`}
           </div>
         </section>
       </div>
     </div>`;
 }
 
-function stat(label, value) {
-  return `<div class="stat"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`;
+function deskStat(label, value, note) {
+  return `<div class="desk-stat"><span>${esc(label)}</span><strong>${esc(value)}</strong><em>${esc(note)}</em></div>`;
 }
 
-function walletLine(wallet) {
-  const funding = wallet.fundings[0];
-  const fresh = Number(wallet.first_funded_at) > Date.now() / 1000 - 3600;
-  return `<button class="ov-row" data-act="drawer-wallet" data-address="${esc(wallet.address)}">
-    <i class="swatch" style="background:${esc(funding?.color || "#d6f25c")}"></i>
-    <span class="ov-main"><b>${esc(shortAddr(wallet.address))}</b><span>${esc(funding?.label || "Rival")} · ${esc(formatEth(funding?.value_wei))} ETH</span></span>
-    <span class="ov-time ${fresh ? "hot" : ""}">${esc(formatAge(wallet.first_funded_at))}</span>
+function deskHot(hot) {
+  if (!hot) return `<p class="desk-hot muted">No launches in the last 24 hours.</p>`;
+  const hour = Number.isInteger(hot.hour) ? ` · hot ${pad2(hot.hour)}:00` : "";
+  return `<button class="desk-hot" type="button" data-act="desk-rival" data-id="${esc(hot.id)}">
+    <i class="swatch" style="background:${esc(hot.color || "#d6f25c")}"></i>
+    <span>Hottest</span>
+    <b>${esc(hot.label || "Rival")}</b>
+    <span>${esc(hot.launches)} launch${Number(hot.launches) === 1 ? "" : "es"}${esc(hour)}</span>
   </button>`;
 }
 
-function tokenLine(token) {
-  const funding = token.fundings[0];
-  return `<button class="ov-row" data-act="drawer-token" data-address="${esc(token.address)}">
+function deskRival(rival) {
+  const day = rival.day || {};
+  const launches = Number(day.launches) || 0;
+  const paid = launches ? `${Math.round((Number(day.paid) || 0) / launches * 100)}% paid` : "No launches";
+  const gap = Number.isFinite(Number(day.gap)) && Number(day.gap) > 0 ? `${spanPhrase(day.gap)} after funding` : "";
+  const hour = Number.isInteger(day.hour) ? `hot ${pad2(day.hour)}:00` : "";
+  const detail = [paid, gap, hour].filter(Boolean).join(" · ");
+  return `<button class="desk-row" type="button" data-act="desk-rival" data-id="${esc(rival.id)}">
+    <i class="swatch" style="background:${esc(rival.color || "#d6f25c")}"></i>
+    <span class="ov-main"><b>${esc(rival.label)}</b><span>${esc(detail)}</span></span>
+    <span class="desk-side"><b>${esc(launches)}</b><small>launches</small></span>
+  </button>`;
+}
+
+function deskPaidLabel(token) {
+  const rows = token.payments || [];
+  if (!rows.length) return "";
+  if (rows.some((payment) => payment.source === "dextools" && payment.kind === "nitro")) return "Nitro";
+  if (rows.some((payment) => payment.kind === "boost")) return "Boost";
+  if (rows.some((payment) => payment.source === "dexscreener")) return "Dex paid";
+  if (rows.some((payment) => payment.source === "dextools")) return "Dextools";
+  return "Paid";
+}
+
+function deskLaunch(token, buyers) {
+  const funding = [...(token.fundings || [])].sort((a, b) => Number(a.timestamp) - Number(b.timestamp))[0];
+  const launched = Number(launchedAt(token)) || 0;
+  const gap = launched && funding?.timestamp ? launched - Number(funding.timestamp) : 0;
+  const buyer = buyers.get(String(token.address || "").toLowerCase());
+  const detail = [
+    funding?.label || "Rival",
+    gap > 0 ? `${spanPhrase(gap)} after funding` : "",
+    deskPaidLabel(token),
+    buyer ? `${buyer} bought` : "",
+  ].filter(Boolean).join(" · ");
+  return `<button class="desk-row" type="button" data-act="drawer-token" data-address="${esc(token.address)}">
     <i class="swatch" style="background:${esc(funding?.color || "#d6f25c")}"></i>
-    <span class="ov-main"><b>${esc(token.symbol || "—")}</b><span>${esc(rivalLabel(token.fundings))} · ${esc(formatKst(launchedAt(token)))}</span></span>
-    <span class="pill ${esc(token.status)}">${esc(token.status)}</span>
+    <span class="ov-main"><b>$${esc(token.symbol || "—")}</b><span>${esc(detail)}</span></span>
+    <span class="desk-side"><span class="pill ${esc(token.status)}">${esc(token.status)}</span><b>${esc(formatUsd(token.market_cap))}</b><small>${esc(formatAge(launched))}</small></span>
+  </button>`;
+}
+
+function deskFresh(wallet) {
+  return `<button class="desk-row" type="button" data-act="drawer-wallet" data-address="${esc(wallet.address)}">
+    <i class="swatch" style="background:${esc(wallet.color || "#d6f25c")}"></i>
+    <span class="ov-main"><b>${esc(shortAddr(wallet.address))}</b><span>${esc(wallet.rival || "Rival")} · ${esc(formatEth(wallet.wei))} ETH</span></span>
+    <span class="desk-side"><small>${esc(formatAge(wallet.at))}</small></span>
   </button>`;
 }
 
@@ -4155,7 +4193,27 @@ function onChartHover(event) {
 function findDeployer(address) {
   const wanted = String(address || "").toLowerCase();
   const fromPage = state.listPage?.route === "waiting" ? state.listPage.rows : [];
-  return [...fromPage, ...(state.data?.deployers || [])].find((item) => String(item.address || "").toLowerCase() === wanted);
+  const known = [...fromPage, ...(state.data?.deployers || [])].find((item) => String(item.address || "").toLowerCase() === wanted);
+  if (known) return known;
+  const fresh = (state.data?.desk?.fresh || []).find((item) => String(item.address || "").toLowerCase() === wanted);
+  if (!fresh) return null;
+  return {
+    address: fresh.address,
+    status: "waiting",
+    eth_balance_wei: fresh.balance,
+    first_funded_at: fresh.at,
+    tx_count: fresh.tx_count ?? 0,
+    note: "",
+    fundings: [{
+      label: fresh.rival,
+      color: fresh.color,
+      value_wei: fresh.wei,
+      competitor_id: fresh.rival_id,
+      funder: fresh.funder || "",
+      timestamp: fresh.at,
+      tx_hash: fresh.tx_hash || "",
+    }],
+  };
 }
 
 function storyTitle(payment) {
@@ -4743,6 +4801,36 @@ async function onClick(event) {
     enterRoute(button.dataset.route);
     state.query = "";
     location.hash = `/${state.route}`;
+    paint();
+    return;
+  }
+  if (act === "desk-rival") {
+    state.rival = button.dataset.id || "all";
+    state.tokenStatus = "all";
+    state.query = "";
+    state.pages.tokens = 1;
+    enterRoute("tokens");
+    location.hash = "/tokens";
+    paint();
+    return;
+  }
+  if (act === "desk-tokens") {
+    state.rival = "all";
+    state.tokenStatus = "all";
+    state.query = "";
+    state.pages.tokens = 1;
+    enterRoute("tokens");
+    location.hash = "/tokens";
+    paint();
+    return;
+  }
+  if (act === "desk-waiting") {
+    state.rival = "all";
+    state.walletStatus = "waiting";
+    state.query = "";
+    state.pages.waiting = 1;
+    enterRoute("waiting");
+    location.hash = "/waiting";
     paint();
     return;
   }
