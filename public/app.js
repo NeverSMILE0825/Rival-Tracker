@@ -137,11 +137,12 @@ function zonedNowParts() {
   };
 }
 
-function formatKst(unix) {
+function formatKst(unix, withYear = false) {
   if (!unix) return "—";
   const date = new Date((Number(unix) + zoneOffset() * 3600) * 1000);
   const pad = (n) => String(n).padStart(2, "0");
-  return `${pad(date.getUTCMonth() + 1)}/${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`;
+  const day = `${pad(date.getUTCMonth() + 1)}/${pad(date.getUTCDate())}${withYear ? `/${date.getUTCFullYear()}` : ""}`;
+  return `${day} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`;
 }
 
 function formatAge(unix) {
@@ -775,7 +776,7 @@ function tokenRow(token) {
     <td><span class="pill ${esc(token.status)}">${esc(token.status)}</span></td>
     <td class="token-cell"><span class="token-line">${tokenThumb(token)}<span class="token-name"><b>${esc(token.symbol)}</b> <span class="muted">(${esc(token.name)})</span>${exchange}</span></span></td>
     <td>${esc(token.rival)}</td>
-    <td>${esc(formatKst(token.launched))}</td>
+    <td>${esc(formatKst(token.launched, true))}</td>
     <td class="num">${esc(formatUsd(token.liquidity))}</td>
     <td class="num">${esc(formatUsd(token.mcap))}</td>
     <td class="num" title="${esc(exactUsd(token.ath))}">${esc(formatUsd(token.ath))}</td>
