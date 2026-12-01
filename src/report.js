@@ -177,11 +177,11 @@ function venue(token) {
   return known[dex] || "";
 }
 
-function paidName(row) {
-  if (row.source === "dextools" && row.kind === "nitro") return "Dextools Nitro";
-  if (row.source === "dextools") return "Dextools";
-  if (row.kind === "boost") return "Dexscreener boost";
-  return "Dexscreener";
+function paidMark(row) {
+  if (row.source === "dextools" && row.kind === "nitro") return "⚡ Dextools Nitro";
+  if (row.source === "dextools") return "🟣 Dextools";
+  if (row.kind === "boost") return "🚀 Dexscreener boost";
+  return "🟢 Dexscreener";
 }
 
 function mergeLaunches(rows) {
@@ -237,16 +237,20 @@ function hotNames(from, to) {
 
 function headline(tokens, paid, trades) {
   const live = tokens.filter((token) => token.status === "live").length;
-  return `${tokens.length} launched · ${live} still live · ${paid.length} paid · ${trades.length} watched trades`;
+  return `🚀 ${tokens.length} launched · 💚 ${live} still live · 💸 ${paid.length} paid · 👛 ${trades.length} watched trades`;
 }
 
 function statusMix(tokens) {
+  const marks = { Live: "🟢", Thin: "🟡", Rugged: "🔴", Unlisted: "⚪" };
   const counts = new Map();
   for (const token of tokens) {
     const word = statusWord(token.status) || "Unknown";
     counts.set(word, (counts.get(word) || 0) + 1);
   }
-  return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([word, count]) => `${word} ${count}`).join(" · ");
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([word, count]) => `${marks[word] || "🔸"} ${word} ${count}`)
+    .join(" · ");
 }
 
 function rivalLines(tokens, paid, rivals) {
@@ -313,8 +317,9 @@ function buyerLines(trades, buyers) {
 }
 
 function buyerText(buyer, withState) {
-  const state = withState ? "active · " : "";
-  return `${esc(buyer.label)} · ${state}${buyer.buys} buys + ${buyer.sells} sells · ${signedEth(buyer.net)}`;
+  const mark = buyer.net > 0n ? "📈" : buyer.net < 0n ? "📉" : "➖";
+  const state = withState ? "🟢 active · " : "";
+  return `${mark} ${esc(buyer.label)} · ${state}${buyer.buys} buys + ${buyer.sells} sells · ${signedEth(buyer.net)}`;
 }
 
 function tradeLeaders(trades, known) {
@@ -343,11 +348,11 @@ function venues(tokens) {
 }
 
 function title(period) {
-  if (period.kind === "hour") return `📊 <b>HOUR</b> · ${clockDay(period.from)} ${clockHour(period.from)}–${clockHour(period.to)} UTC+9`;
-  if (period.kind === "day") return `📊 <b>DAY</b> · ${clockDay(period.from)} UTC+9`;
-  if (period.kind === "week") return `📊 <b>WEEK</b> · ${clockDay(period.from)}–${clockDay(period.to - 1)} UTC+9`;
+  if (period.kind === "hour") return `🕐 <b>HOUR</b> · ${clockDay(period.from)} ${clockHour(period.from)}–${clockHour(period.to)} UTC+9`;
+  if (period.kind === "day") return `📅 <b>DAY</b> · ${clockDay(period.from)} UTC+9`;
+  if (period.kind === "week") return `📆 <b>WEEK</b> · ${clockDay(period.from)}–${clockDay(period.to - 1)} UTC+9`;
   const when = parts(period.from);
-  return `📊 <b>MONTH</b> · ${MONTHS[when.m - 1]} ${when.y} UTC+9`;
+  return `🗓 <b>MONTH</b> · ${MONTHS[when.m - 1]} ${when.y} UTC+9`;
 }
 
 function pushSection(lines, heading, rows) {
@@ -388,65 +393,65 @@ export function renderReport(period) {
   const mix = statusMix(launches);
   if (mix) lines.push(mix);
   if (!launches.length && !paid.length && !trades.length && !names.rows.length) {
-    lines.push("", "Quiet window. No launches, paid listings, or watched trades.");
+    lines.push("", "🌙 Quiet window. No launches, paid listings, or watched trades.");
     return pack(lines);
   }
 
   const longReport = period.kind === "day" || period.kind === "week" || period.kind === "month";
   if (longReport) {
-    pushSection(lines, "Rivals", rivals.map((rival) => (
+    pushSection(lines, "👥 Rivals", rivals.map((rival) => (
       rival.launches
-        ? `${esc(rival.label)} · active · ${rival.launches} launched · ${rival.live} still live${rival.paid ? ` · ${rival.paid} paid` : ""}`
-        : `${esc(rival.label)} · quiet · no launches`
+        ? `🟢 ${esc(rival.label)} · active · ${rival.launches} launched · ${rival.live} still live${rival.paid ? ` · ${rival.paid} paid` : ""}`
+        : `⚪ ${esc(rival.label)} · quiet · no launches`
     )));
     const activeBuyers = buyers.filter((buyer) => buyer.buys + buyer.sells > 0);
     const quietBuyers = buyers.filter((buyer) => buyer.buys + buyer.sells === 0).map((buyer) => buyer.label);
-    pushSection(lines, "Buyers", [
+    pushSection(lines, "👛 Buyers", [
       ...activeBuyers.map((buyer) => buyerText(buyer, true)),
-      quietBuyers.length ? `Quiet · ${esc(quietBuyers.join(", "))}` : "",
+      quietBuyers.length ? `⚪ Quiet · ${esc(quietBuyers.join(", "))}` : "",
     ].filter(Boolean));
   } else {
     const working = rivals.filter((rival) => rival.launches > 0);
     const quiet = rivals.length - working.length;
-    pushSection(lines, "Rivals", [
-      ...working.map((rival) => `${esc(rival.label)} · ${rival.launches} launched · ${rival.live} still live${rival.paid ? ` · ${rival.paid} paid` : ""}`),
-      quiet ? `${quiet} quiet` : "",
+    pushSection(lines, "👥 Rivals", [
+      ...working.map((rival) => `🟢 ${esc(rival.label)} · ${rival.launches} launched · ${rival.live} still live${rival.paid ? ` · ${rival.paid} paid` : ""}`),
+      quiet ? `⚪ ${quiet} quiet` : "",
     ].filter(Boolean));
     const activeBuyers = buyers.filter((buyer) => buyer.buys + buyer.sells > 0).slice(0, 6);
-    pushSection(lines, "Buyers", activeBuyers.map((buyer) => buyerText(buyer, false)));
+    pushSection(lines, "👛 Buyers", activeBuyers.map((buyer) => buyerText(buyer, false)));
   }
 
   if (period.kind === "week" || period.kind === "month") {
     const survivors = launches.filter((token) => token.status === "live").sort((a, b) => Number(a.launched) - Number(b.launched)).slice(0, 5);
-    pushSection(lines, "Long live", survivors.map((token) => tokenLine(token, `launched ${clockDay(token.launched)} ${clockHour(token.launched)} · MC ${money(token.market_cap) || "—"} · ATH ${money(token.ath_market_cap) || "—"}`)));
-    pushSection(lines, "Top income", top(launches, limit, (token) => profitEth(token.profit_wei)).map((token) => tokenLine(token, `+${formatEth(token.profit_wei)} ETH · ${Number(token.profit_buys) || 0} buys + ${Number(token.profit_sells) || 0} sells · MC ${money(token.market_cap) || "—"}`)));
-    pushSection(lines, "Biggest runs", top(launches, limit, (token) => sane(token.ath_market_cap, 1e12)).map((token) => tokenLine(token, `ATH ${money(token.ath_market_cap)} · now ${money(token.market_cap) || "—"}`)));
+    pushSection(lines, "🌱 Long live", survivors.map((token) => tokenLine(token, `launched ${clockDay(token.launched)} ${clockHour(token.launched)} · MC ${money(token.market_cap) || "—"} · ATH ${money(token.ath_market_cap) || "—"}`)));
+    pushSection(lines, "💰 Top income", top(launches, limit, (token) => profitEth(token.profit_wei)).map((token) => tokenLine(token, `+${formatEth(token.profit_wei)} ETH · ${Number(token.profit_buys) || 0} buys + ${Number(token.profit_sells) || 0} sells · MC ${money(token.market_cap) || "—"}`)));
+    pushSection(lines, "🚀 Biggest runs", top(launches, limit, (token) => sane(token.ath_market_cap, 1e12)).map((token) => tokenLine(token, `ATH ${money(token.ath_market_cap)} · now ${money(token.market_cap) || "—"}`)));
   } else {
-    pushSection(lines, "Pumps", top(launches, limit, (token) => {
+    pushSection(lines, "🚀 Pumps", top(launches, limit, (token) => {
       const change = Number(token.price_change_24h);
       return Number.isFinite(change) && change > 0 && change < 1e6 ? change : 0;
     }).map((token) => tokenLine(token, `${move(token.price_change_24h)} in 24h · MC ${money(token.market_cap) || "—"}`)));
-    pushSection(lines, "Income", top(launches, limit, (token) => profitEth(token.profit_wei)).map((token) => tokenLine(token, `+${formatEth(token.profit_wei)} ETH · ${Number(token.profit_buys) || 0} buys + ${Number(token.profit_sells) || 0} sells`)));
-    pushSection(lines, "Most swaps", top(launches, limit, (token) => sane(token.txns_24h, 1e8)).map((token) => tokenLine(token, `${Math.round(sane(token.txns_24h, 1e8))} swaps in 24h · MC ${money(token.market_cap) || "—"}`)));
-    pushSection(lines, "High ATH", top(launches, limit, (token) => sane(token.ath_market_cap, 1e12)).map((token) => tokenLine(token, `ATH ${money(token.ath_market_cap)} · now ${money(token.market_cap) || "—"}`)));
+    pushSection(lines, "💰 Income", top(launches, limit, (token) => profitEth(token.profit_wei)).map((token) => tokenLine(token, `+${formatEth(token.profit_wei)} ETH · ${Number(token.profit_buys) || 0} buys + ${Number(token.profit_sells) || 0} sells`)));
+    pushSection(lines, "🔄 Most swaps", top(launches, limit, (token) => sane(token.txns_24h, 1e8)).map((token) => tokenLine(token, `${Math.round(sane(token.txns_24h, 1e8))} swaps in 24h · MC ${money(token.market_cap) || "—"}`)));
+    pushSection(lines, "🏔️ High ATH", top(launches, limit, (token) => sane(token.ath_market_cap, 1e12)).map((token) => tokenLine(token, `ATH ${money(token.ath_market_cap)} · now ${money(token.market_cap) || "—"}`)));
   }
 
   const leaders = tradeLeaders(trades, known);
-  pushSection(lines, "Watched trading", leaders.map((row) => {
+  pushSection(lines, "📊 Watched trading", leaders.map((row) => {
     const who = row.token ? rivalsOf(row.token) : "";
     return [`$${esc(row.symbol || row.address.slice(0, 8))}`, who ? esc(who) : "", `${row.buys} buys + ${row.sells} sells`].filter(Boolean).join(" · ");
   }));
-  pushSection(lines, "Where they launched", venues(launches).map(([name, count]) => `${esc(name)} · ${count}`));
+  pushSection(lines, "🏷️ Where they launched", venues(launches).map(([name, count]) => `${esc(name)} · ${count}`));
 
-  const paidRows = paid.slice(0, 8).map((row) => [paidName(row), row.symbol ? `$${esc(row.symbol)}` : "", row.rival ? esc(row.rival) : ""].filter(Boolean).join(" · "));
+  const paidRows = paid.slice(0, 8).map((row) => [paidMark(row), row.symbol ? `$${esc(row.symbol)}` : "", row.rival ? esc(row.rival) : ""].filter(Boolean).join(" · "));
   if (paid.length > 8) paidRows.push(`and ${paid.length - 8} more`);
-  pushSection(lines, "Dex paid", paidRows);
+  pushSection(lines, "💸 Dex paid", paidRows);
 
   const trendRows = names.rows.map((group) => `${esc(group.key)} · ${group.count} new pairs${group.symbols.length ? ` · ${esc(group.symbols.map((item) => `$${item}`).join(" "))}` : ""}`);
   if (names.partial && names.rows.length) trendRows.push(`Dextools history on hand starts ${clockDay(names.oldest)}, so this is not the full window.`);
-  pushSection(lines, "Hot names", trendRows);
+  pushSection(lines, "🔥 Hot names", trendRows);
   if (period.kind === "hour" || period.kind === "day") {
-    lines.push("", "Pumps, swaps, and ATH use the latest 24h figures.");
+    lines.push("", "ℹ️ Pumps, swaps, and ATH use the latest 24h figures.");
   }
   return pack(lines);
 }

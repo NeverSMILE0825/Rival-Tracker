@@ -87,34 +87,25 @@ export function trendText({ level, label, count, minutes, symbols = [], sample =
   const tail = coins ? `\n${coins}` : "";
   if (level === "rising") {
     return [
-      `${sampleLine}📈 <b>${label} is rising..</b>`,
-      "",
-      "🌱 This name is at the start of a trend.",
-      `👀 ${count} tokens in ${span} share ${label}.${tail}`,
+      `${sampleLine}📈 <b>RISING · ${label}</b>`,
+      `🌱 ${count} new pairs in ${span} share this name.${tail}`,
     ].join("\n");
   }
   if (level === "trending") {
     return [
-      `${sampleLine}🔥 <b>${label} is trending now..</b>`,
-      "",
-      "📊 This name has become a live trend.",
-      `👀 ${count} tokens in ${span} share ${label}.${tail}`,
+      `${sampleLine}🔥 <b>TRENDING · ${label}</b>`,
+      `📊 ${count} new pairs in ${span} are on this name.${tail}`,
     ].join("\n");
   }
   if (level === "exploding") {
     return [
-      `${sampleLine}💥 <b>${label} is exploding now..</b>`,
-      "",
-      "🚀 The name is running. Attention is piling in.",
-      `👀 ${count} tokens in ${span} share ${label}.${tail}`,
+      `${sampleLine}💥 <b>EXPLODING · ${label}</b>`,
+      `🚀 ${count} new pairs in ${span} are running this name.${tail}`,
     ].join("\n");
   }
   return [
-    `${sampleLine}🌐🚨 <b>ALL MARKETS ARE ON ${label}</b>`,
-    "",
-    "📢 The whole board is printing this one name.",
-    `👀 ${count} tokens in ${span} carry ${label}.`,
-    `🌊 There is no second story. The market is ${label}.${tail}`,
+    `${sampleLine}🌐 <b>WHOLE MARKET · ${label}</b>`,
+    `📢 ${count} new pairs in ${span} are on this one name.${tail}`,
   ].join("\n");
 }
 

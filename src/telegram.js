@@ -242,25 +242,20 @@ export async function notifyIncome(token, line) {
   const buys = Number(token.profit_buys) || 0;
   const sells = Number(token.profit_sells) || 0;
   const move = signedChange(token.price_change_24h);
-  const createdLine = created ? `Created ${eventStamp(created)}` : "";
   const gap = created ? afterCreation(incomeAt - created) : "";
-  const incomeLine = `Income ${eventStamp(incomeAt)}${gap ? ` · ${gap}` : ""}`;
   const where = [status, venue].filter(Boolean).map((part) => esc(part)).join(" · ");
   const text = [
     `💰 <b>INCOME</b> · over ${esc(line)} ETH`,
     `$${bold(token.symbol || "TOKEN")}${token.name ? ` — ${esc(token.name)}` : ""}`,
-    where,
-    "",
-    `+${esc(formatEth(token.profit_wei))} ETH · ${buys} ${buys === 1 ? "buy" : "buys"} + ${sells} ${sells === 1 ? "sell" : "sells"}`,
-    `MC ${money(token.market_cap)} · Liq ${money(token.liquidity_usd)}${move ? ` · 24h ${move}` : ""}`,
-    "",
-    createdLine,
-    incomeLine,
-    "",
+    where ? `${statusEmoji(token.status)} ${where}` : "",
+    `📈 +${esc(formatEth(token.profit_wei))} ETH · 🛒 ${buys} ${buys === 1 ? "buy" : "buys"} + ${sells} ${sells === 1 ? "sell" : "sells"}`,
+    `💰 MC ${money(token.market_cap)} · 💧 Liq ${money(token.liquidity_usd)}${move ? ` · 📈 24h ${move}` : ""}`,
+    created ? `🕐 Created ${eventStamp(created)}` : "",
+    `💵 Income ${eventStamp(incomeAt)}${gap ? ` · ${gap}` : ""}`,
     `👤 ${esc(incomeRival(token.deployer))}`,
-    `<code>${esc(address)}</code>`,
-    linkLine(links),
-  ].filter((part) => part != null && part !== false).join("\n").replace(/\n{3,}/g, "\n\n");
+    `📋 <code>${esc(address)}</code>`,
+    linkLine(links) ? `🔗 ${linkLine(links)}` : "",
+  ].filter(Boolean).join("\n");
   const photoBuffer = await within(
     cardImage({
       symbol: token.symbol,
@@ -298,6 +293,15 @@ function incomeStatus(status) {
   const text = String(status || "").trim();
   if (!text) return "";
   return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function statusEmoji(status) {
+  const key = String(status || "").toLowerCase();
+  if (key === "live") return "🟢";
+  if (key === "thin") return "🟡";
+  if (key === "rugged") return "🔴";
+  if (key === "unlisted") return "⚪";
+  return "🔸";
 }
 
 function incomeVenue(token) {
@@ -554,7 +558,17 @@ function positionLine(position) {
   if (!buys && !sells) return "";
   const buyLabel = `${buys} ${buys === 1 ? "buy" : "buys"}`;
   const sellLabel = `${sells} ${sells === 1 ? "sell" : "sells"}`;
-  return `📊 ${esc(signedEth(position.netWei))} ETH (${esc(buyLabel)} + ${esc(sellLabel)})`;
+  const mark = (() => {
+    try {
+      const value = BigInt(position.netWei || 0);
+      if (value > 0n) return "📈";
+      if (value < 0n) return "📉";
+    } catch {
+      /* flat */
+    }
+    return "➖";
+  })();
+  return `${mark} ${esc(signedEth(position.netWei))} ETH (${esc(buyLabel)} + ${esc(sellLabel)})`;
 }
 
 function buyerMessage(trade, zone) {
@@ -940,27 +954,24 @@ function captionWithinLimit(text) {
 function caption(info) {
   const symbol = info.symbol || "TOKEN";
   const name = String(info.name || "").trim();
-  const head = [
-    `${info.emoji} <b>${esc(info.title)}</b>`,
-    info.detail ? esc(info.detail) : "",
-    `$${bold(symbol)}${name ? ` — ${esc(name)}` : ""}`,
-  ].filter(Boolean).join(" · ");
   const cap = money(info.market?.marketCap ?? info.market?.market_cap);
   const liq = money(info.market?.liquidityUsd ?? info.market?.liquidity_usd);
   const move = signedChange(info.market?.priceChange24h ?? info.market?.price_change_24h);
   const rank = Number(info.rank) > 0 ? `🔥 #${Number(info.rank)}` : "";
   const clock = eventStamp(info.eventAt);
   const lag = lagLabel(info.eventAt, info.detectedAt);
+  const links = linkLine(info.links);
   const lines = [
-    head,
+    `${info.emoji} <b>${esc(info.title)}</b>${info.detail ? ` · ${esc(info.detail)}` : ""}`,
+    `$${bold(symbol)}${name ? ` — ${esc(name)}` : ""}`,
     info.note ? esc(info.note) : "",
-    `MC ${cap} · Liq ${liq}${info.age ? ` · 🕐 ${esc(info.age)}` : ""}`,
-    [move ? `24h: ${move}` : "", rank].filter(Boolean).join(" · "),
-    clock ? `Event ${esc(clock)}` : "",
-    lag ? `Detected in ${esc(lag)}` : "",
+    `💰 MC ${cap} · 💧 Liq ${liq}${info.age ? ` · 🕐 ${esc(info.age)}` : ""}`,
+    [move ? `📈 24h ${move}` : "", rank].filter(Boolean).join(" · "),
+    clock ? `🕐 Event ${esc(clock)}` : "",
+    lag ? `⚡️ Detected in ${esc(lag)}` : "",
     info.rival ? `👤 ${esc(info.rival)}` : "",
-    info.address ? `<code>${esc(info.address)}</code>` : "",
-    linkLine(info.links),
+    info.address ? `📋 <code>${esc(info.address)}</code>` : "",
+    links ? `🔗 ${links}` : "",
   ];
   return lines.filter(Boolean).join("\n");
 }
