@@ -795,18 +795,17 @@ function viewTokens() {
     ${dataTable(
       [
         { label: "Status", key: "status", type: "text", width: "7%" },
-        { label: "Token", key: "symbol", type: "text", width: "18%" },
+        { label: "Token", key: "symbol", type: "text", width: "13%" },
         { label: "Rival", key: "rival", type: "text", width: "7%" },
-        { label: `Launched (${zoneLabel()})`, key: "launched", type: "number", width: "11%" },
-        { label: "Liquidity", key: "liquidity", type: "number", align: "right", width: "6%" },
+        { label: `Launched (${zoneLabel()})`, key: "launched", type: "number", width: "13%" },
+        { label: "Liquidity", key: "liquidity", type: "number", align: "right", width: "7%" },
         { label: "MCap", key: "mcap", type: "number", align: "right", width: "6%" },
         { label: "ATH", key: "ath", type: "number", align: "right", width: "6%" },
-        { label: "Profit", key: "profit", type: "number", align: "right", width: "11%" },
-        { label: "24h", key: "change", type: "number", align: "right", width: "5%" },
-        { label: "Total tx", key: "txTotal", type: "number", align: "right", width: "5%" },
+        { label: "Profit", key: "profit", type: "number", align: "right", width: "14%" },
+        { label: "24h", key: "change", type: "number", align: "right", width: "7%" },
+        { label: "Total tx", key: "txTotal", type: "number", align: "right", width: "6%" },
         { label: "24h tx", key: "tx24h", type: "number", align: "right", width: "5%" },
-        { label: "Paid", key: "paid", type: "number", width: "6%" },
-        { label: "GMGN", key: "gmgn", type: "text", width: "7%" },
+        { label: "Paid", key: "paid", type: "number", width: "9%" },
       ],
       displayTokenRows(),
       tokenRow,
@@ -975,7 +974,6 @@ function tokenRow(token) {
     <td class="num">${esc(formatCount(token.txTotal))}</td>
     <td class="num">${esc(formatCount(token.tx24h))}</td>
     <td class="paid-cell">${paidCell(token.payments, true)}</td>
-    <td class="gmgn-cell">${gmgnCell(token)}</td>
   </tr>`;
 }
 
@@ -987,18 +985,6 @@ function gmgnStageLabel(stage, progress) {
   const shown = Math.round(percent * 100);
   if (stage !== "migrated" && shown > 0 && shown < 100) return `${label} ${shown}%`;
   return label;
-}
-
-function gmgnCell(token) {
-  if (!token.gmgnChecked) return `<span class="muted">…</span>`;
-  const stage = gmgnStageLabel(token.gmgnStage, token.gmgnProgress);
-  const safety = { safe: "Safe", unknown: "Unknown", unsafe: "Unsafe" }[token.gmgnSafety] || "";
-  if (!stage && !token.gmgnLaunchpad && !safety) return `<span class="muted">—</span>`;
-  return `<span class="gmgn-line" title="${esc(token.gmgnReason || "")}">
-    ${stage ? `<span class="pill gmgn-${esc(token.gmgnStage)}">${esc(stage)}</span>` : ""}
-    ${token.gmgnLaunchpad ? `<span class="gmgn-pad">${esc(token.gmgnLaunchpad)}</span>` : ""}
-    ${safety ? `<span class="pill gmgn-${esc(token.gmgnSafety)}">${esc(safety)}</span>` : ""}
-  </span>`;
 }
 
 function fallbackPair(token) {
