@@ -205,6 +205,11 @@ const DEFAULTS = {
   incomeChatId: "",
   incomeUpdateOffset: "0",
   incomeReady: "",
+  incomeEth1: "0.5",
+  incomeEth2: "1",
+  incomeEth3: "3",
+  incomeEth4: "5",
+  incomeEth5: "10",
   paidBaseline: "",
   liveSeenBlock: "",
   launchSeenBlock: "",
@@ -725,6 +730,7 @@ for (const [name, definition] of [
   ["gmgn_reason", "TEXT"],
   ["gmgn_checked_at", "INTEGER"],
   ["income_level", "INTEGER"],
+  ["income_mark", "TEXT"],
 ]) {
   if (!tokenColumns.some((column) => column.name === name)) {
     db.exec(`ALTER TABLE tokens ADD COLUMN ${name} ${definition}`);
@@ -1421,6 +1427,10 @@ export function saveTokenProfit(token, fields) {
 
 export function setIncomeLevel(address, level) {
   db.prepare("UPDATE tokens SET income_level = ? WHERE address = ?").run(Number(level) || 0, String(address || "").toLowerCase());
+}
+
+export function setIncomeMark(address, wei) {
+  db.prepare("UPDATE tokens SET income_mark = ? WHERE address = ?").run(String(wei), String(address || "").toLowerCase());
 }
 
 export function listTokensForGmgn(limit = 4) {

@@ -714,7 +714,7 @@ export function startIncomeInbox() {
           tokenKey: "incomeBotToken",
           offsetKey: "incomeUpdateOffset",
           save: saveIncomeChat,
-          welcome: "You're on the income list. A token shows up here when its profit crosses 0.5, 1, 3, 5, or 10 ETH.",
+          welcome: "You're on the income list. A token shows up here when its profit crosses one of the income lines.",
           log: "Income subscriber added",
         });
       } catch (error) {

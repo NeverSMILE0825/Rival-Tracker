@@ -1871,12 +1871,17 @@ function viewSettings() {
       </div>
       <div class="field wide">
         <label>Income bot</label>
-        <p class="keys-note">Income Tracker sends one alert the first time a token's profit crosses 0.5, 1, 3, 5, or 10 ETH. If it jumps past several lines at once, only the highest line is sent. Press Start in that bot, or paste its chat id.</p>
+        <p class="keys-note">Income Tracker sends one alert the first time profit crosses each line below. If it jumps past several lines at once, only the highest new line is sent. Each line must be higher than the one before it. Press Start in that bot, or paste its chat id.</p>
         <p class="keys-note">${incomeAudience()}</p>
         <p class="keys-note">${settings.incomeBotTokenSet ? "Income bot token saved. Paste a new one only if you want to replace it." : "No income bot token saved yet. Income alerts wait until you add one."}</p>
         <input name="incomeBotToken" type="password" autocomplete="off" spellcheck="false" placeholder="Income bot token from @BotFather" />
         <input name="incomeChatId" autocomplete="off" spellcheck="false" placeholder="Income chat id" value="${esc(fieldValue("incomeChatId"))}" />
       </div>
+      <div class="field"><label>First alert (ETH)</label><input name="incomeEth1" type="number" min="0.0001" max="100000" step="any" value="${esc(fieldValue("incomeEth1") || "0.5")}" /></div>
+      <div class="field"><label>Second alert (ETH)</label><input name="incomeEth2" type="number" min="0.0001" max="100000" step="any" value="${esc(fieldValue("incomeEth2") || "1")}" /></div>
+      <div class="field"><label>Third alert (ETH)</label><input name="incomeEth3" type="number" min="0.0001" max="100000" step="any" value="${esc(fieldValue("incomeEth3") || "3")}" /></div>
+      <div class="field"><label>Fourth alert (ETH)</label><input name="incomeEth4" type="number" min="0.0001" max="100000" step="any" value="${esc(fieldValue("incomeEth4") || "5")}" /></div>
+      <div class="field"><label>Fifth alert (ETH)</label><input name="incomeEth5" type="number" min="0.0001" max="100000" step="any" value="${esc(fieldValue("incomeEth5") || "10")}" /></div>
     </div>
     <label class="check"><input type="checkbox" name="telegramAlerts" ${checkedSetting("telegramAlerts") ? "checked" : ""}/> Send launch alerts, and activity alerts once the activity bot is saved</label>
     <div class="actions">

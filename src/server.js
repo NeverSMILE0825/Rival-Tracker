@@ -35,6 +35,7 @@ import { headBlock } from "./chain.js";
 import { repairTokenLaunches } from "./relate.js";
 import { sendTrendSamples } from "./narrative.js";
 import { startTrendWatch, trendBoard } from "./trends.js";
+import { incomeLines } from "./income.js";
 import { sendBuyerTest, sendTelegram, startActivityInbox, startBannerWatch, startBuyerInbox, startIncomeInbox, startTelegramInbox, startTrendInbox } from "./telegram.js";
 import { realBuyerProgress, realBuyerTrades } from "./realbuyers.js";
 import { ethToWei, normalizeAddress, nowSec, parseApiKeys, zonedUnix } from "./util.js";
@@ -467,6 +468,22 @@ app.put("/api/settings", (req, res) => {
       return res.status(400).json({ error: "That does not look like an income bot token from @BotFather." });
     }
     next.incomeBotToken = token;
+  }
+  if (body.incomeEth1 != null || body.incomeEth2 != null || body.incomeEth3 != null || body.incomeEth4 != null || body.incomeEth5 != null) {
+    const current = getSettings();
+    const parsed = incomeLines({
+      incomeEth1: body.incomeEth1 ?? current.incomeEth1,
+      incomeEth2: body.incomeEth2 ?? current.incomeEth2,
+      incomeEth3: body.incomeEth3 ?? current.incomeEth3,
+      incomeEth4: body.incomeEth4 ?? current.incomeEth4,
+      incomeEth5: body.incomeEth5 ?? current.incomeEth5,
+    });
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    next.incomeEth1 = parsed.lines[0].label;
+    next.incomeEth2 = parsed.lines[1].label;
+    next.incomeEth3 = parsed.lines[2].label;
+    next.incomeEth4 = parsed.lines[3].label;
+    next.incomeEth5 = parsed.lines[4].label;
   }
   if (next.telegramAlerts === "1") {
     const current = getSettings();
