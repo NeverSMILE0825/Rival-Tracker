@@ -156,6 +156,69 @@ export async function notifyPaid(payment) {
   return true;
 }
 
+export async function notifyGmgn(activity) {
+  const settings = getSettings();
+  if (settings.telegramAlerts !== "1") return false;
+  const address = String(activity.token_address || "").toLowerCase();
+  const launched = Number(activity.created_at) || Number(activity.pair_created_at) || 0;
+  const detectedAt = Number(activity.detected_at) || nowSec();
+  const anchor = Number(activity.anchor_at) || 0;
+  const eventAt = anchor && detectedAt - anchor <= 90 ? anchor : detectedAt;
+  const fundings = listFundingsForDeployer(activity.deployer);
+  const links = tokenLinks(address, activity.deployer, {
+    pairAddress: activity.pair_address,
+    dextoolsUrl: activity.dextools_url,
+    dexscreenerUrl: activity.dexscreener_url,
+  });
+  links.gmgn = /^0x[a-f0-9]{40}$/.test(address) ? `https://gmgn.ai/eth/token/${address}` : "";
+  const text = caption({
+    emoji: activity.safety === "unsafe" ? "🔴" : activity.safety === "safe" ? "🟢" : "🟡",
+    title: "GMGN",
+    detail: gmgnDetail(activity),
+    note: String(activity.reason || "").trim().slice(0, 180),
+    symbol: activity.symbol,
+    name: activity.name,
+    market: activity,
+    age: ageLabel(launched),
+    eventAt,
+    detectedAt,
+    rival: fundings[0]?.label || rivalLabel(activity.deployer),
+    address,
+    links,
+  });
+  const photoBuffer = await within(
+    cardImage({
+      symbol: activity.symbol,
+      name: activity.name,
+      bannerUrl: activity.banner_url || "",
+      logoUrl: activity.logo_url || logoUrl(address),
+      marketCap: activity.market_cap,
+      liquidityUsd: activity.liquidity_usd,
+      volume24h: activity.volume_24h,
+      priceChange24h: activity.price_change_24h,
+      ageLabel: ageLabel(launched),
+      createdLabel: eventStamp(eventAt),
+    }).catch(() => null),
+    2200,
+  );
+  await sendTelegram(text, {
+    photo: activity.banner_url || activity.logo_url || logoUrl(address),
+    photoBuffer,
+    buttons: linkButtons(links),
+    replyTo: replyMap(address),
+  });
+  return true;
+}
+
+function gmgnDetail(activity) {
+  const names = { new: "New", bonding: "Almost bonded", migrated: "Migrated" };
+  const stage = names[activity.stage] || "";
+  const percent = Math.round((Number(activity.progress) || 0) * 100);
+  const stageText = stage && activity.stage !== "migrated" && percent > 0 && percent < 100 ? `${stage} ${percent}%` : stage;
+  const safety = { safe: "Safe", unknown: "Unknown", unsafe: "Unsafe" }[activity.safety] || "";
+  return [stageText, activity.launchpad, safety].filter(Boolean).join(" · ");
+}
+
 export async function sendTelegram(text, override = {}) {
   const settings = getSettings();
   const token = String(override.token || settings.telegramBotToken || "").trim();
@@ -637,6 +700,7 @@ function caption(info) {
   const lag = lagLabel(info.eventAt, info.detectedAt);
   const lines = [
     head,
+    info.note ? esc(info.note) : "",
     `MC ${cap} · Liq ${liq}${info.age ? ` · 🕐 ${esc(info.age)}` : ""}`,
     [move ? `24h: ${move}` : "", rank].filter(Boolean).join(" · "),
     clock ? `Event ${esc(clock)}` : "",
@@ -723,6 +787,7 @@ function linkButtons(links) {
   const items = [
     ["DexScreener", links.dexscreener],
     ["Dextools", links.dextools],
+    ["GMGN", links.gmgn],
     ["Etherscan", links.etherscan],
     ["Creator", links.creator],
     ["Website", links.website],
@@ -740,6 +805,7 @@ function linkLine(links) {
   const parts = [
     ["DexScreener", links.dexscreener],
     ["Dextools", links.dextools],
+    ["GMGN", links.gmgn],
     ["Etherscan", links.etherscan],
     ["Website", links.website],
     ["X", links.twitter],

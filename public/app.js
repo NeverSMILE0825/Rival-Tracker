@@ -4266,11 +4266,19 @@ function tokenStory(token) {
     steps.push(`Funded by ${funding.label || "rival"} · ${formatEth(funding.value_wei)} ETH${gap > 0 ? ` · ${spanPhrase(gap)} before launch` : ""}`);
   }
   steps.push("Launched");
-  for (const payment of [...(token.payments || [])].sort((a, b) => Number(a.paid_at) - Number(b.paid_at))) {
-    const at = Number(payment.paid_at) || 0;
-    const gap = launched && at ? at - launched : 0;
-    const detail = payment.detail ? ` · ${payment.detail}` : "";
-    steps.push(`${storyTitle(payment)}${detail}${gap > 0 ? ` · ${spanPhrase(gap)} after launch` : ""}`);
+  const activity = [
+    ...(token.payments || []).map((payment) => ({
+      at: Number(payment.paid_at) || 0,
+      text: `${storyTitle(payment)}${payment.detail ? ` · ${payment.detail}` : ""}`,
+    })),
+    ...gmgnRows(token).map((row) => ({
+      at: Number(row.detected_at) || 0,
+      text: gmgnStoryText(row),
+    })),
+  ].sort((a, b) => a.at - b.at);
+  for (const step of activity) {
+    const gap = launched && step.at ? step.at - launched : 0;
+    steps.push(`${step.text}${gap > 0 ? ` · ${spanPhrase(gap)} after launch` : ""}`);
   }
   for (const trade of buyers) {
     const at = Number(trade.timestamp) || 0;
@@ -4396,16 +4404,55 @@ function paintDrawer() {
   }
 }
 
+function gmgnRows(token) {
+  const history = (token.gmgnActivity || []).map((row) => ({ ...row }));
+  if (!history.length && token.gmgn_checked_at && (token.gmgn_stage || token.gmgn_launchpad || token.gmgn_safety)) {
+    history.push({
+      stage: token.gmgn_stage || "",
+      launchpad: token.gmgn_launchpad || "",
+      progress: token.gmgn_progress,
+      safety: token.gmgn_safety || "",
+      reason: token.gmgn_reason || "",
+      detected_at: token.gmgn_checked_at,
+    });
+  }
+  const last = history[history.length - 1];
+  if (last && (last.stage || "") === (token.gmgn_stage || "")) {
+    last.progress = token.gmgn_progress;
+    last.launchpad = token.gmgn_launchpad || last.launchpad;
+    last.safety = token.gmgn_safety || last.safety;
+    last.reason = token.gmgn_reason || last.reason;
+  }
+  return history;
+}
+
+function gmgnStoryText(row) {
+  const stage = gmgnStageLabel(row.stage, row.progress);
+  const safety = { safe: "Safe", unknown: "Unknown", unsafe: "Unsafe" }[row.safety] || "";
+  const reason = String(row.reason || "").trim();
+  return ["GMGN", stage, row.launchpad, safety].filter(Boolean).join(" · ") + (reason ? ` · ${reason.slice(0, 140)}` : "");
+}
+
 function gmgnDrawer(token) {
-  if (!token.gmgn_checked_at) return `<p class="muted">GMGN is still reading this token.</p>`;
-  const stage = gmgnStageLabel(token.gmgn_stage, token.gmgn_progress);
-  const safety = { safe: "Safe", unknown: "Unknown", unsafe: "Unsafe" }[token.gmgn_safety] || "—";
-  return `<div class="kv">
-    <span>Stage</span><div>${stage ? `<span class="pill gmgn-${esc(token.gmgn_stage)}">${esc(stage)}</span>` : "—"}</div>
-    <span>Launchpad</span><div>${esc(token.gmgn_launchpad || "—")}</div>
-    <span>Contract</span><div>${safety === "—" ? "—" : `<span class="pill gmgn-${esc(token.gmgn_safety)}">${esc(safety)}</span>`}</div>
-    <span>Why</span><div>${esc(token.gmgn_reason || "—")}</div>
-  </div>`;
+  const rows = [...gmgnRows(token)].reverse();
+  if (!rows.length) {
+    return `<p class="muted">${token.gmgn_checked_at ? "GMGN has no launchpad or contract result for this token yet." : "GMGN is still reading this token."}</p>`;
+  }
+  return `<div class="paid-list">${rows.map((row) => {
+    const stage = gmgnStageLabel(row.stage, row.progress);
+    const safety = { safe: "Safe", unknown: "Unknown", unsafe: "Unsafe" }[row.safety] || "";
+    return `<div class="paid-card">
+      <div class="paid-card-top">
+        <span class="gmgn-pills">
+          ${stage ? `<span class="pill gmgn-${esc(row.stage)}">${esc(stage)}</span>` : ""}
+          ${safety ? `<span class="pill gmgn-${esc(row.safety)}">${esc(safety)}</span>` : ""}
+        </span>
+        <span class="muted">${esc(formatKst(row.detected_at))} ${zoneLabel()}</span>
+      </div>
+      <b>${esc(row.launchpad || "GMGN")}</b>
+      ${row.reason ? `<div class="paid-note">${esc(row.reason)}</div>` : ""}
+    </div>`;
+  }).join("")}</div>`;
 }
 
 function tokensForDeployer(address) {

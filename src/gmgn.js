@@ -2,8 +2,9 @@ import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { listTokensForAth, listTokensForGmgn, saveTokenAth, saveTokenGmgn } from "./db.js";
-import { sleep } from "./util.js";
+import { listPendingGmgnAlerts, listTokensForAth, listTokensForGmgn, markGmgnAlerted, saveTokenAth, saveTokenGmgn } from "./db.js";
+import { notifyGmgn } from "./telegram.js";
+import { nowSec, sleep } from "./util.js";
 
 const port = 9334;
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -347,10 +348,26 @@ async function readGmgn(addresses) {
     })()`,
     awaitPromise: true,
     returnByValue: true,
-  }, 25000);
+  }, 12000);
   const value = message.result?.result?.value;
   if (!value || value.status !== 200) throw new Error(value?.head || "GMGN token check did not respond");
   return value.rows;
+}
+
+async function deliverGmgnAlerts() {
+  const now = nowSec();
+  for (const row of listPendingGmgnAlerts()) {
+    if (now - Number(row.detected_at) > 90) {
+      markGmgnAlerted(row.id);
+      continue;
+    }
+    try {
+      const sent = await notifyGmgn(row);
+      if (sent) markGmgnAlerted(row.id);
+    } catch (error) {
+      console.error("gmgn alert", error.message);
+    }
+  }
 }
 
 export function startGmgnWatch() {
@@ -359,10 +376,19 @@ export function startGmgnWatch() {
   const loop = async () => {
     console.log("GMGN stage, launchpad, and contract checks are filling the token table");
     while (true) {
+      let urgent = false;
       try {
-        const addresses = listTokensForGmgn(4).map((address) => String(address || "").toLowerCase()).filter((address) => /^0x[a-f0-9]{40}$/.test(address));
+        const now = nowSec();
+        const picked = listTokensForGmgn(4).filter((row) => /^0x[a-f0-9]{40}$/.test(String(row.address || "")));
+        urgent = picked.some((row) => {
+          const created = Number(row.created_at) || 0;
+          const stage = String(row.gmgn_stage || "");
+          return created >= now - 30 * 60 || stage === "new" || stage === "bonding";
+        });
+        const addresses = picked.map((row) => String(row.address).toLowerCase());
         if (!addresses.length) {
-          await sleep(15000);
+          await deliverGmgnAlerts();
+          await sleep(5000);
           continue;
         }
         const rows = await fetchGmgn(addresses);
@@ -383,6 +409,7 @@ export function startGmgnWatch() {
         for (const address of addresses) {
           if (!found.has(address)) saveTokenGmgn(address, {});
         }
+        await deliverGmgnAlerts();
       } catch (error) {
         console.error("gmgn", error.message);
         if (pageSocket) {
@@ -392,7 +419,7 @@ export function startGmgnWatch() {
         await sleep(8000);
         continue;
       }
-      await sleep(2500);
+      await sleep(urgent ? 400 : 1500);
     }
   };
   loop();

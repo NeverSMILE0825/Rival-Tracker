@@ -243,6 +243,8 @@ td.paid-cell { white-space: nowrap; }
 .paid-card { padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,0.03); border: 1px solid var(--line); }
 .paid-card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; }
 .paid-card b { font-weight: 650; }
+.paid-note { color: var(--muted); font-size: 12px; line-height: 1.4; margin-top: 4px; }
+.gmgn-pills { display: flex; flex-wrap: wrap; gap: 4px; }
 .pill.boost { background: rgba(121, 227, 214, 0.16); color: var(--cyan); }
 .pill.nitro { background: rgba(196, 141, 255, 0.18); color: #d7b3ff; }
 .exch {

@@ -785,6 +785,32 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_token_paid_alerted ON token_paid(alerted);
 `);
 
+db.exec(`
+  CREATE TABLE IF NOT EXISTS token_gmgn_activity (
+    id INTEGER PRIMARY KEY,
+    token_address TEXT NOT NULL,
+    stage TEXT NOT NULL DEFAULT '',
+    launchpad TEXT NOT NULL DEFAULT '',
+    progress REAL,
+    safety TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    detected_at INTEGER NOT NULL,
+    anchor_at INTEGER,
+    alerted INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_token_gmgn_activity_token ON token_gmgn_activity(token_address, id);
+  CREATE INDEX IF NOT EXISTS idx_token_gmgn_activity_alerted ON token_gmgn_activity(alerted);
+`);
+
+db.prepare(
+  `INSERT INTO token_gmgn_activity(token_address, stage, launchpad, progress, safety, reason, detected_at, alerted)
+   SELECT address, IFNULL(gmgn_stage, ''), IFNULL(gmgn_launchpad, ''), gmgn_progress, IFNULL(gmgn_safety, ''), IFNULL(gmgn_reason, ''), gmgn_checked_at, 1
+   FROM tokens
+   WHERE gmgn_checked_at IS NOT NULL
+     AND (IFNULL(gmgn_stage, '') != '' OR IFNULL(gmgn_launchpad, '') != '' OR IFNULL(gmgn_safety, '') != '')
+     AND address NOT IN (SELECT token_address FROM token_gmgn_activity)`,
+).run();
+
 export function resetCursor(id) {
   db.prepare(
     `UPDATE competitors
@@ -1315,35 +1341,94 @@ export function saveTokenProfit(token, fields) {
 
 export function listTokensForGmgn(limit = 4) {
   const now = nowSec();
+  const fresh = now - 30 * 60;
+  const soon = now - 20;
   return db
     .prepare(
-      `SELECT address FROM tokens
+      `SELECT address, created_at, gmgn_stage, gmgn_checked_at FROM tokens
        WHERE gmgn_checked_at IS NULL
           OR (COALESCE(created_at, 0) >= ? AND gmgn_checked_at < ?)
+          OR (gmgn_stage IN ('new', 'bonding') AND gmgn_checked_at < ?)
+          OR (COALESCE(created_at, 0) >= ? AND gmgn_checked_at < ?)
           OR gmgn_checked_at < ?
-       ORDER BY CASE WHEN gmgn_checked_at IS NULL THEN 0 ELSE 1 END,
+       ORDER BY CASE
+                  WHEN COALESCE(created_at, 0) >= ? OR gmgn_stage IN ('new', 'bonding') THEN 0
+                  WHEN gmgn_checked_at IS NULL THEN 1
+                  ELSE 2
+                END,
                 COALESCE(created_at, 0) DESC
        LIMIT ?`,
     )
-    .all(now - 12 * 3600, now - 3 * 60, now - 6 * 3600, limit)
-    .map((row) => row.address);
+    .all(fresh, soon, soon, now - 6 * 3600, now - 60, now - 6 * 3600, fresh, limit);
 }
 
 export function saveTokenGmgn(address, fields) {
+  const key = String(address || "").toLowerCase();
+  const current = db
+    .prepare(
+      `SELECT created_at, pair_created_at, gmgn_stage, gmgn_launchpad, gmgn_safety, gmgn_checked_at
+       FROM tokens WHERE address = ?`,
+    )
+    .get(key);
+  if (!current) return;
   const progress = Number(fields.progress);
+  const stage = fields.stage || "";
+  const launchpad = fields.launchpad || "";
+  const safety = fields.safety || "";
+  const reason = fields.reason || "";
+  const now = nowSec();
   db.prepare(
     `UPDATE tokens
      SET gmgn_stage = ?, gmgn_launchpad = ?, gmgn_progress = ?, gmgn_safety = ?, gmgn_reason = ?, gmgn_checked_at = ?
      WHERE address = ?`,
-  ).run(
-    fields.stage || "",
-    fields.launchpad || "",
-    Number.isFinite(progress) && progress > 0 ? progress : null,
-    fields.safety || "",
-    fields.reason || "",
-    nowSec(),
-    String(address || "").toLowerCase(),
+  ).run(stage, launchpad, Number.isFinite(progress) && progress > 0 ? progress : null, safety, reason, now, key);
+  const meaningful = Boolean(stage || launchpad || safety);
+  if (!meaningful) return;
+  const first = !current.gmgn_checked_at;
+  const changed = Boolean(current.gmgn_checked_at) && (
+    (current.gmgn_stage || "") !== stage
+    || (current.gmgn_launchpad || "") !== launchpad
+    || (current.gmgn_safety || "") !== safety
   );
+  if (!first && !changed) return;
+  const launched = Number(current.created_at) || Number(current.pair_created_at) || 0;
+  const fresh = first && launched > 0 && now - launched <= 90;
+  const noticed = changed ? Number(current.gmgn_checked_at) || now : launched;
+  const lag = noticed > 0 ? now - noticed : 0;
+  const alert = fresh || (changed && lag <= 90);
+  db.prepare(
+    `INSERT INTO token_gmgn_activity(token_address, stage, launchpad, progress, safety, reason, detected_at, anchor_at, alerted)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    key,
+    stage,
+    launchpad,
+    Number.isFinite(progress) && progress > 0 ? progress : null,
+    safety,
+    reason,
+    now,
+    noticed || now,
+    alert ? 0 : 1,
+  );
+}
+
+export function listPendingGmgnAlerts() {
+  return db
+    .prepare(
+      `SELECT a.id, a.token_address, a.stage, a.launchpad, a.progress, a.safety, a.reason, a.detected_at, a.anchor_at,
+              t.symbol, t.name, t.deployer, t.created_at, t.pair_created_at, t.market_cap, t.liquidity_usd,
+              t.volume_24h, t.price_change_24h, t.banner_url, t.logo_url, t.pair_address, t.dextools_url, t.dexscreener_url
+       FROM token_gmgn_activity a
+       JOIN tokens t ON t.address = a.token_address
+       WHERE a.alerted = 0
+       ORDER BY a.id ASC
+       LIMIT 5`,
+    )
+    .all();
+}
+
+export function markGmgnAlerted(id) {
+  db.prepare("UPDATE token_gmgn_activity SET alerted = 1 WHERE id = ?").run(Number(id) || 0);
 }
 
 export function saveTokenAth(address, ath) {
@@ -1895,11 +1980,20 @@ export function snapshot() {
     paidByToken.set(payment.token_address, list);
   }
 
+  const gmgnRows = db.prepare("SELECT * FROM token_gmgn_activity ORDER BY detected_at ASC, id ASC").all();
+  const gmgnByToken = new Map();
+  for (const activity of gmgnRows) {
+    const list = gmgnByToken.get(activity.token_address) || [];
+    list.push(activity);
+    gmgnByToken.set(activity.token_address, list);
+  }
+
   const tokens = tokenRows.map((token) => ({
     ...token,
     fundings: fundingByDeployer.get(token.deployer) || [],
     pairs: pairsByToken.get(token.address) || [],
     payments: paidByToken.get(token.address) || [],
+    gmgnActivity: gmgnByToken.get(token.address) || [],
   }));
 
   const events = db.prepare("SELECT * FROM events ORDER BY id DESC LIMIT 40").all();
