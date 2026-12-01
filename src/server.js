@@ -36,7 +36,8 @@ import { repairTokenLaunches } from "./relate.js";
 import { sendTrendSamples } from "./narrative.js";
 import { startTrendWatch, trendBoard } from "./trends.js";
 import { incomeLines } from "./income.js";
-import { sendBuyerTest, sendTelegram, startActivityInbox, startBannerWatch, startBuyerInbox, startIncomeInbox, startTelegramInbox, startTrendInbox } from "./telegram.js";
+import { startReportWatch } from "./report.js";
+import { sendBuyerTest, sendTelegram, startActivityInbox, startBannerWatch, startBuyerInbox, startIncomeInbox, startReportInbox, startTelegramInbox, startTrendInbox } from "./telegram.js";
 import { realBuyerProgress, realBuyerTrades } from "./realbuyers.js";
 import { ethToWei, normalizeAddress, nowSec, parseApiKeys, zonedUnix } from "./util.js";
 
@@ -485,6 +486,22 @@ app.put("/api/settings", (req, res) => {
     next.incomeEth4 = parsed.lines[3].label;
     next.incomeEth5 = parsed.lines[4].label;
   }
+  if (body.reportChatId != null) {
+    const chat = String(body.reportChatId).trim();
+    if (chat && !/^-?\d{1,20}$/.test(chat)) {
+      return res.status(400).json({ error: "Report bot chat id must be the number from your Telegram chat." });
+    }
+    next.reportChatId = chat;
+  }
+  if (body.clearReportToken) next.reportBotToken = "";
+  else if (typeof body.reportBotToken === "string" && body.reportBotToken.trim()) {
+    const token = body.reportBotToken.trim();
+    if (!/^\d{6,}:[A-Za-z0-9_-]{20,}$/.test(token)) {
+      return res.status(400).json({ error: "That does not look like a report bot token from @BotFather." });
+    }
+    next.reportBotToken = token;
+  }
+  if (body.reportAlerts != null) next.reportAlerts = body.reportAlerts ? "1" : "0";
   if (next.telegramAlerts === "1") {
     const current = getSettings();
     const token = next.telegramBotToken ?? current.telegramBotToken;
@@ -556,6 +573,7 @@ app.put("/api/settings", (req, res) => {
   saved.activityBotToken = "";
   saved.trendBotToken = "";
   saved.incomeBotToken = "";
+  saved.reportBotToken = "";
   saved.buyerBotToken = "";
   saved.etherscanApiKey = "";
   res.json(saved);
@@ -633,11 +651,13 @@ app.listen(port, "127.0.0.1", () => {
   startBuyerWatch();
   startProfitWatch();
   startTrendWatch();
+  startReportWatch();
   repairTokenLaunches().catch((error) => console.error("launch time", error.message));
   startTelegramInbox();
   startActivityInbox();
   startTrendInbox();
   startIncomeInbox();
+  startReportInbox();
   startBannerWatch();
   startBuyerInbox();
   warmScanRange().catch((error) => console.error("scan range", error.message));

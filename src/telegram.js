@@ -9,6 +9,7 @@ import {
   listFundingsForDeployer,
   listActivityChats,
   listIncomeChats,
+  listReportChats,
   listTelegramChats,
   listTrendChats,
   markAlertBanner,
@@ -16,12 +17,14 @@ import {
   removeActivityChat,
   removeBuyerChat,
   removeIncomeChat,
+  removeReportChat,
   removeTelegramChat,
   removeTrendChat,
   saveActivityChat,
   saveAlertMessage,
   saveBuyerChat,
   saveIncomeChat,
+  saveReportChat,
   saveSettings,
   saveTelegramChat,
   saveTrendChat,
@@ -350,6 +353,13 @@ const TELEGRAM_BOTS = {
     remove: removeIncomeChat,
     label: "income bot",
   },
+  report: {
+    tokenKey: "reportBotToken",
+    chatKey: "reportChatId",
+    list: listReportChats,
+    remove: removeReportChat,
+    label: "report bot",
+  },
 };
 
 export async function sendTelegram(text, override = {}) {
@@ -360,7 +370,7 @@ export async function sendTelegram(text, override = {}) {
   const chatIds = explicit ? [explicit] : destinationChats(settings, bot);
   if (!token || !chatIds.length) throw new Error(`Add a ${bot.label} token and a chat id first.`);
   const buttons = override.buttons === undefined ? sampleButtons() : override.buttons;
-  const captionText = captionWithinLimit(text);
+  const captionText = override.report ? textWithinLimit(text, 4000) : captionWithinLimit(text);
   let sent = 0;
   let lastError = null;
   const saved = [];
@@ -679,6 +689,7 @@ async function readTelegramStarts() {
 let activityInboxStarted = false;
 let trendInboxStarted = false;
 let incomeInboxStarted = false;
+let reportInboxStarted = false;
 
 export function startActivityInbox() {
   if (activityInboxStarted) return;
@@ -719,6 +730,29 @@ export function startIncomeInbox() {
         });
       } catch (error) {
         console.error("income inbox", error.message);
+        await sleep(5000);
+      }
+    }
+  };
+  loop();
+}
+
+export function startReportInbox() {
+  if (reportInboxStarted) return;
+  reportInboxStarted = true;
+  console.log("Report bot is watching for teammates who press Start");
+  const loop = async () => {
+    while (true) {
+      try {
+        await readBotStarts({
+          tokenKey: "reportBotToken",
+          offsetKey: "reportUpdateOffset",
+          save: saveReportChat,
+          welcome: "You're on the report list. Hour, day, week, and month writeups will show up in this chat. The day report arrives at the end of the day, UTC+9.",
+          log: "Report subscriber added",
+        });
+      } catch (error) {
+        console.error("report inbox", error.message);
         await sleep(5000);
       }
     }
@@ -888,6 +922,12 @@ async function cardImage(card) {
     console.error("alert card", error.message);
     return null;
   }
+}
+
+function textWithinLimit(text, limit) {
+  const full = String(text || "");
+  if (full.length <= limit) return full;
+  return full.slice(0, limit);
 }
 
 function captionWithinLimit(text) {

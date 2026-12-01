@@ -449,6 +449,7 @@ function paintView() {
     (state.data.activityChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
     (state.data.trendChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
     (state.data.incomeChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
+    (state.data.reportChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
   ].join("|");
   const y = window.scrollY;
   const previous = view.dataset.key;
@@ -1547,7 +1548,7 @@ const SETTINGS_TABS = [
   ["buyers", "Buyers", "Buy and sell alerts for Buyer Tracker."],
   ["trends", "Trends", "When a shared name counts as rising, trending, exploding, or the whole market."],
 ];
-const SETTING_CHECKS = ["fastMode", "telegramAlerts", "buyerAlerts", "trendAlerts", "autoScan", "requireFirstFunder"];
+const SETTING_CHECKS = ["fastMode", "telegramAlerts", "buyerAlerts", "trendAlerts", "reportAlerts", "autoScan", "requireFirstFunder"];
 
 function settingsTabId() {
   return SETTINGS_TABS.some(([id]) => id === state.settingsTab) ? state.settingsTab : "scan";
@@ -1773,6 +1774,10 @@ function incomeAudience() {
   return chatAudience(state.data.incomeChats, "Nobody else has pressed Start on the income bot yet.");
 }
 
+function reportAudience() {
+  return chatAudience(state.data.reportChats, "Nobody else has pressed Start on the report bot yet.");
+}
+
 function buyerAudience() {
   const chats = state.data.buyerChats || [];
   if (!chats.length) return "Nobody else has pressed Start on Buyer Tracker yet.";
@@ -1882,7 +1887,16 @@ function viewSettings() {
       <div class="field"><label>Third alert (ETH)</label><input name="incomeEth3" type="number" min="0.0001" max="100000" step="any" value="${esc(fieldValue("incomeEth3") || "3")}" /></div>
       <div class="field"><label>Fourth alert (ETH)</label><input name="incomeEth4" type="number" min="0.0001" max="100000" step="any" value="${esc(fieldValue("incomeEth4") || "5")}" /></div>
       <div class="field"><label>Fifth alert (ETH)</label><input name="incomeEth5" type="number" min="0.0001" max="100000" step="any" value="${esc(fieldValue("incomeEth5") || "10")}" /></div>
+      <div class="field wide">
+        <label>Report bot</label>
+        <p class="keys-note">Report Tracker sends four writeups. The hour report goes out at the top of each hour UTC+9. The day report goes out at the end of the day UTC+9. The week report goes out Monday at 00:00 UTC+9. The month report goes out on the 1st at 00:00 UTC+9. Press Start in that bot, or paste its chat id.</p>
+        <p class="keys-note">${reportAudience()}</p>
+        <p class="keys-note">${settings.reportBotTokenSet ? "Report bot token saved. Paste a new one only if you want to replace it." : "No report bot token saved yet. Reports wait until you add one."}</p>
+        <input name="reportBotToken" type="password" autocomplete="off" spellcheck="false" placeholder="Report bot token from @BotFather" />
+        <input name="reportChatId" autocomplete="off" spellcheck="false" placeholder="Report chat id" value="${esc(fieldValue("reportChatId"))}" />
+      </div>
     </div>
+    <label class="check"><input type="checkbox" name="reportAlerts" ${checkedSetting("reportAlerts") ? "checked" : ""}/> Send the hour, day, week, and month reports</label>
     <label class="check"><input type="checkbox" name="telegramAlerts" ${checkedSetting("telegramAlerts") ? "checked" : ""}/> Send launch alerts, and activity alerts once the activity bot is saved</label>
     <div class="actions">
       <button class="btn" type="button" data-act="telegram-test">Send test message</button>
@@ -4771,6 +4785,7 @@ async function saveSettings(form) {
   data.telegramAlerts = form.telegramAlerts.checked;
   data.buyerAlerts = form.buyerAlerts.checked;
   data.trendAlerts = form.trendAlerts.checked;
+  data.reportAlerts = form.reportAlerts.checked;
   const settings = state.data.settings;
   data.scanRangeMode = rangeMode();
   if (!data.scanEndDate) data.scanEndDate = settings.scanEndDate;

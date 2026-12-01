@@ -210,6 +210,14 @@ const DEFAULTS = {
   incomeEth3: "3",
   incomeEth4: "5",
   incomeEth5: "10",
+  reportBotToken: "",
+  reportChatId: "",
+  reportUpdateOffset: "0",
+  reportAlerts: "1",
+  reportHourMark: "",
+  reportDayMark: "",
+  reportWeekMark: "",
+  reportMonthMark: "",
   paidBaseline: "",
   liveSeenBlock: "",
   launchSeenBlock: "",
@@ -360,6 +368,22 @@ export function removeIncomeChat(chatId) {
   db.prepare("DELETE FROM income_chats WHERE chat_id = ?").run(String(chatId));
 }
 
+export function saveReportChat({ chatId, name, username }) {
+  db.prepare(
+    `INSERT INTO report_chats(chat_id, name, username, started_at)
+     VALUES(?, ?, ?, ?)
+     ON CONFLICT(chat_id) DO UPDATE SET name = excluded.name, username = excluded.username`,
+  ).run(String(chatId), String(name || ""), String(username || ""), nowSec());
+}
+
+export function listReportChats() {
+  return db.prepare("SELECT chat_id, name, username, started_at FROM report_chats ORDER BY started_at").all();
+}
+
+export function removeReportChat(chatId) {
+  db.prepare("DELETE FROM report_chats WHERE chat_id = ?").run(String(chatId));
+}
+
 export function listTokensSince(since) {
   return db
     .prepare(
@@ -412,6 +436,80 @@ export function livePairCoverage() {
     newest: Number(row?.newest) || 0,
     stored: Number(row?.n) || 0,
   };
+}
+
+const LAUNCH_AT = `CASE
+  WHEN COALESCE(t.created_at, 0) > 0 AND COALESCE(t.created_block, 0) > 0 THEN t.created_at
+  WHEN COALESCE(t.created_at, 0) > 0 AND (COALESCE(t.pair_created_at, 0) = 0 OR t.created_at <= t.pair_created_at) THEN t.created_at
+  ELSE COALESCE(NULLIF(t.pair_created_at, 0), t.created_at, 0)
+END`;
+
+const REPORT_TOKEN_COLUMNS = `t.address, t.symbol, t.name, t.status, t.dex, t.market_cap, t.liquidity_usd,
+  t.volume_24h, t.price_change_24h, t.txns_24h, t.ath_market_cap, t.profit_wei, t.profit_buys, t.profit_sells,
+  t.gmgn_launchpad, t.gmgn_stage, t.created_at, t.created_block, t.pair_created_at`;
+
+export function reportLaunches(from, to) {
+  return db
+    .prepare(
+      `SELECT ${REPORT_TOKEN_COLUMNS}, ${LAUNCH_AT} AS launched, c.label AS rival
+       FROM tokens t
+       JOIN fundings f ON f.deployer = t.deployer
+       JOIN competitors c ON c.id = f.competitor_id
+       WHERE ${LAUNCH_AT} >= ? AND ${LAUNCH_AT} < ?`,
+    )
+    .all(Number(from) || 0, Number(to) || 0);
+}
+
+export function reportPaid(from, to) {
+  return db
+    .prepare(
+      `SELECT p.source, p.kind, p.detail, t.symbol, t.address,
+              COALESCE(p.paid_at, p.created_at) AS at,
+              GROUP_CONCAT(DISTINCT c.label) AS rival
+       FROM token_paid p
+       JOIN tokens t ON t.address = p.token_address
+       LEFT JOIN fundings f ON f.deployer = t.deployer
+       LEFT JOIN competitors c ON c.id = f.competitor_id
+       WHERE COALESCE(p.paid_at, p.created_at) >= ? AND COALESCE(p.paid_at, p.created_at) < ?
+       GROUP BY p.fingerprint
+       ORDER BY at ASC`,
+    )
+    .all(Number(from) || 0, Number(to) || 0);
+}
+
+export function reportTrades(from, to) {
+  return db
+    .prepare(
+      `SELECT b.buyer_id AS buyerId, y.label AS buyer, b.side, b.token_address AS address, IFNULL(t.symbol, '') AS symbol
+       FROM buyer_trades b
+       JOIN buyers y ON y.id = b.buyer_id
+       LEFT JOIN tokens t ON t.address = b.token_address
+       WHERE b.timestamp >= ? AND b.timestamp < ?`,
+    )
+    .all(Number(from) || 0, Number(to) || 0);
+}
+
+export function reportTokens(addresses) {
+  const list = [...new Set(addresses.map((address) => String(address || "").toLowerCase()).filter((address) => /^0x[a-f0-9]{40}$/.test(address)))].slice(0, 300);
+  if (!list.length) return [];
+  const marks = list.map(() => "?").join(",");
+  const rows = db.prepare(`SELECT ${REPORT_TOKEN_COLUMNS}, ${LAUNCH_AT} AS launched FROM tokens t WHERE t.address IN (${marks})`).all(...list);
+  const rivals = db
+    .prepare(
+      `SELECT t.address, c.label AS rival
+       FROM tokens t
+       JOIN fundings f ON f.deployer = t.deployer
+       JOIN competitors c ON c.id = f.competitor_id
+       WHERE t.address IN (${marks})`,
+    )
+    .all(...list);
+  const labels = new Map();
+  for (const row of rivals) {
+    const bag = labels.get(row.address) || [];
+    if (row.rival && !bag.includes(row.rival)) bag.push(row.rival);
+    labels.set(row.address, bag);
+  }
+  return rows.map((row) => ({ ...row, rivals: labels.get(row.address) || [] }));
 }
 
 export function pruneLivePairs(before) {
@@ -803,6 +901,13 @@ db.exec(`
   );
 
   CREATE TABLE IF NOT EXISTS income_chats (
+    chat_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    username TEXT NOT NULL DEFAULT '',
+    started_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS report_chats (
     chat_id TEXT PRIMARY KEY,
     name TEXT NOT NULL DEFAULT '',
     username TEXT NOT NULL DEFAULT '',
@@ -2139,6 +2244,9 @@ export function snapshot() {
       incomeBotToken: "",
       incomeBotTokenSet: Boolean(settings.incomeBotToken),
       incomeUpdateOffset: undefined,
+      reportBotToken: "",
+      reportBotTokenSet: Boolean(settings.reportBotToken),
+      reportUpdateOffset: undefined,
       buyerBotToken: "",
       buyerBotTokenSet: Boolean(settings.buyerBotToken),
       buyerUpdateOffset: undefined,
@@ -2157,6 +2265,10 @@ export function snapshot() {
       username: chat.username,
     })),
     incomeChats: listIncomeChats().map((chat) => ({
+      name: chat.name || chat.username || "Teammate",
+      username: chat.username,
+    })),
+    reportChats: listReportChats().map((chat) => ({
       name: chat.name || chat.username || "Teammate",
       username: chat.username,
     })),
