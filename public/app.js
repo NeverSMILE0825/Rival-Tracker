@@ -258,18 +258,20 @@ function scanning() {
 function paint() {
   const data = state.data;
   if (!data) return;
+  document.body.dataset.route = state.route;
   if (!document.getElementById("view")) {
     document.getElementById("app").innerHTML = `
       <div class="shell">
-        <aside class="side">
-          <div class="brand"><div class="mark">R</div><div><h1>Rival Tracker</h1><p>Ethereum</p></div></div>
+        <header class="topbar">
+          <button class="brand" type="button" data-act="route" data-route="overview" aria-label="Rival Tracker"><span>Rivals</span><span class="brand-accent">Tracker</span></button>
           <nav class="nav" id="nav"></nav>
-          <p class="hint">Funded wallets, the tokens they launch, and paid promotions.</p>
-        </aside>
+          <div class="actions" id="actions"></div>
+        </header>
         <main class="main">
-          <div class="top">
-            <div><h2 id="title"></h2><p class="sub" id="sub"></p></div>
-            <div class="actions" id="actions"></div>
+          <div class="page-head">
+            <p class="kicker" id="eyebrow"></p>
+            <h2 id="title"></h2>
+            <p class="sub" id="sub"></p>
           </div>
           <div class="scanline" id="scanline"></div>
           <div id="view"></div>
@@ -331,10 +333,8 @@ function paintNav() {
   ];
   const html = items
     .map(
-      ([id, label, count]) =>
-        `<button data-act="route" data-route="${id}" class="${state.route === id ? "active" : ""}"><span>${label}</span>${
-          count !== "" ? `<b class="count">${count}</b>` : ""
-        }</button>`,
+      ([id, label]) =>
+        `<button data-act="route" data-route="${id}" class="${state.route === id ? "active" : ""}"><span>${label}</span></button>`,
     )
     .join("");
   const node = document.getElementById("nav");
@@ -396,9 +396,20 @@ function paintScan() {
   node.innerHTML = html;
 }
 
+const EYEBROWS = {
+  overview: "Live desk",
+  waiting: "Funded wallets",
+  tokens: "Launched tokens",
+  rivals: "Followed wallets",
+  buyers: "Watched buyers",
+  trends: "Shared names",
+  settings: "Control room",
+};
+
 function paintView() {
   const [title, fallbackSub] = TITLES[state.route] || TITLES.overview;
   const sub = state.route === "settings" ? settingsTabMeta()[2] : fallbackSub;
+  document.getElementById("eyebrow").textContent = EYEBROWS[state.route] || "Live desk";
   document.getElementById("title").textContent = title;
   document.getElementById("sub").textContent = sub;
   captureSettingsDraft();
@@ -458,7 +469,8 @@ function paintView() {
   view.dataset.at = String(Date.now());
   if (usesServerPage() && serverPageKey() !== state.listPage?.key) scheduleListLoad();
   view.innerHTML = html;
-  window.scrollTo(0, y);
+  const routeChanged = previous && !previous.startsWith(`${state.route}|`);
+  window.scrollTo(0, routeChanged ? 0 : y);
   const nextScroller = view.querySelector(".table-scroll");
   if (nextScroller && previous === key) {
     nextScroller.scrollTop = scrollTop;
@@ -478,75 +490,123 @@ function viewOverview() {
   });
   const tokens = [...(state.data.tokens || [])].sort((a, b) => Number(launchedAt(b)) - Number(launchedAt(a))).slice(0, 12);
   const buyers = new Map((desk.touched || []).map((row) => [String(row.address || "").toLowerCase(), row.label || ""]));
+  const counts = state.data.counts || {};
+  const featured = tokens.find((token) => token.banner_url) || tokens.find((token) => Number(token.market_cap) > 0) || tokens[0];
   return `
-    <div class="overview">
-      <section class="desk-tonight">
-        <div class="desk-stats">
-          ${deskStat("Launches", launches.toLocaleString(), "Last 24 hours")}
-          ${deskStat("Paid", paid, "Paid or Nitro")}
-          ${deskStat("Funding gap", gap, "Usual time to launch")}
-          ${deskStat("Watched buys", Number(desk.buys || 0).toLocaleString(), "Last 24 hours")}
+    <div class="stage">
+      <section class="hero">
+        <div class="hero-copy">
+          <h2>Rival<br><span>Tracker</span></h2>
+          <p>Live launches, the rivals behind them, and the wallets still waiting to deploy.</p>
         </div>
-        ${deskHot(desk.hot)}
+        ${featureCard(featured, desk, paid, gap)}
       </section>
-      <div class="overview-board">
-        <section class="card">
-          <div class="panel-head">
-            <div><h3>Rivals tonight</h3><p class="desk-note">Last 24 hours</p></div>
-            <button class="panel-link" type="button" data-act="route" data-route="rivals">Rivals</button>
+      <section class="strip" aria-label="Desk coverage">
+        <div><strong>${esc(Number(counts.rivals || rivals.length).toLocaleString())}</strong><span>rivals tracked</span></div>
+        <div><strong>${esc(Number(counts.tokens || 0).toLocaleString())}</strong><span>tokens on the desk</span></div>
+        <div><strong>${esc(Number(counts.waiting || 0).toLocaleString())}</strong><span>wallets still waiting</span></div>
+        <div><strong>${esc(launches.toLocaleString())}</strong><span>launches, last 24 hours</span></div>
+      </section>
+      <section class="boards">
+        <div class="board">
+          <div class="board-head">
+            <div><p class="kicker">Rivals</p><h3>Active in the last 24 hours</h3></div>
+            <button class="panel-link" type="button" data-act="route" data-route="rivals">View rivals</button>
           </div>
-          <div class="ov-scroll">
-            ${rivals.length ? rivals.map(deskRival).join("") : `<p class="muted">No rivals yet.</p>`}
+          <div class="board-list">
+            ${rivals.length ? rivals.slice(0, 8).map((rival, index) => deskRival(rival, index)).join("") : `<p class="muted">No rivals yet.</p>`}
           </div>
-        </section>
-        <section class="card desk-main">
-          <div class="panel-head">
-            <div><h3>Just launched</h3><p class="desk-note">Newest tokens, with what happened after funding</p></div>
-            <button class="panel-link" type="button" data-act="desk-tokens">Tokens</button>
+        </div>
+        <div class="board">
+          <div class="board-head">
+            <div><p class="kicker">Launches</p><h3>Newest tokens</h3></div>
+            <button class="panel-link" type="button" data-act="desk-tokens">View tokens</button>
           </div>
-          <div class="ov-scroll">
-            ${tokens.length ? tokens.map((token) => deskLaunch(token, buyers)).join("") : `<p class="muted">No tokens yet.</p>`}
+          <div class="board-list">
+            ${tokens.length ? tokens.slice(0, 8).map((token, index) => deskLaunch(token, buyers, index)).join("") : `<p class="muted">No tokens yet.</p>`}
           </div>
-        </section>
-        <section class="card">
-          <div class="panel-head">
-            <div><h3>About to launch</h3><p class="desk-note">Funded in the last 24 hours, still waiting</p></div>
-            <button class="panel-link" type="button" data-act="desk-waiting">Waiting</button>
-          </div>
-          <div class="ov-scroll">
-            ${(desk.fresh || []).length ? desk.fresh.map(deskFresh).join("") : `<p class="muted">No wallet funded in the last 24 hours is still waiting.</p>`}
-          </div>
-        </section>
-      </div>
+        </div>
+      </section>
+      <section class="board waiting-board">
+        <div class="board-head">
+          <div><p class="kicker">Waiting</p><h3>Funded, not launched yet</h3></div>
+          <button class="panel-link" type="button" data-act="desk-waiting">View waiting</button>
+        </div>
+        <div class="board-list waiting-list">
+          ${(desk.fresh || []).length ? desk.fresh.slice(0, 6).map((wallet, index) => deskFresh(wallet, index)).join("") : `<p class="muted">No wallet funded in the last 24 hours is still waiting.</p>`}
+        </div>
+      </section>
+      <section class="deeper">
+        <p class="kicker">Go deeper</p>
+        <h3>Explore the desk</h3>
+        ${deeperRow("tokens", "Tokens", "Launches, pools, liquidity, and paid listings", "01")}
+        ${deeperRow("waiting", "Waiting", "Funded wallets that have not deployed", "02")}
+        ${deeperRow("buyers", "Buyers", "Buys and sells on rival tokens", "03")}
+        ${deeperRow("trends", "Trends", "Names spreading across new pairs", "04")}
+        ${deeperRow("rivals", "Rivals", "The wallets you follow", "05")}
+        ${deeperRow("settings", "Settings", "Scan, alerts, income lines, and reports", "06")}
+      </section>
     </div>`;
 }
 
-function deskStat(label, value, note) {
-  return `<div class="desk-stat"><span>${esc(label)}</span><strong>${esc(value)}</strong><em>${esc(note)}</em></div>`;
+function featureCard(token, desk, paid, gap) {
+  const banner = token?.banner_url || "";
+  const logo = token?.logo_url || "";
+  const symbol = token?.symbol || "TOKEN";
+  const hot = desk.hot;
+  const shot = banner
+    ? `<img src="${esc(banner)}" alt="">`
+    : logo
+      ? `<img class="is-logo" src="${esc(logo)}" alt="">`
+      : `<div class="feature-fallback"><b>$${esc(symbol)}</b></div>`;
+  return `<aside class="feature">
+    <p class="kicker">Last 24 hours</p>
+    <h3>${hot ? esc(hot.label || "Hottest rival") : "Current desk"}</h3>
+    <div class="feature-grid">
+      <button class="feature-shot" type="button" ${token ? `data-act="drawer-token" data-address="${esc(token.address)}"` : `data-act="desk-tokens"`}>
+        ${shot}
+        <span class="feature-caption">
+          <b>$${esc(symbol)}</b>
+          <span>${esc(token?.status || "desk")}</span>
+          <em>${esc(token ? formatUsd(token.market_cap) : "—")}</em>
+        </span>
+      </button>
+      <div class="feature-side">
+        ${featureStat(hot?.color, hot?.label || "Rival", "Most active", hot ? String(hot.launches || 0) : "0")}
+        ${featureStat("#2ec8ea", "Paid", "Paid or Nitro", paid)}
+        ${featureStat("#7ee7ff", "Gap", "Funding to launch", gap)}
+        ${featureStat("#8eb6ff", "Buys", "Watched trades", Number(desk.buys || 0).toLocaleString())}
+      </div>
+    </div>
+  </aside>`;
 }
 
-function deskHot(hot) {
-  if (!hot) return `<p class="desk-hot muted">No launches in the last 24 hours.</p>`;
-  const hour = Number.isInteger(hot.hour) ? ` · hot ${pad2(hot.hour)}:00` : "";
-  return `<button class="desk-hot" type="button" data-act="desk-rival" data-id="${esc(hot.id)}">
-    <i class="swatch" style="background:${esc(hot.color || "#d6f25c")}"></i>
-    <span>Hottest</span>
-    <b>${esc(hot.label || "Rival")}</b>
-    <span>${esc(hot.launches)} launch${Number(hot.launches) === 1 ? "" : "es"}${esc(hour)}</span>
+function featureStat(color, title, note, value) {
+  return `<div class="feature-stat">
+    <i class="swatch" style="background:${esc(color || "#2ec8ea")}"></i>
+    <span><b>${esc(title)}</b><small>${esc(note)}</small></span>
+    <strong>${esc(value)}</strong>
+  </div>`;
+}
+
+function deeperRow(route, title, note, index) {
+  return `<button class="deeper-row" type="button" data-act="route" data-route="${route}">
+    <b>${esc(title)}</b><span>${esc(note)}</span><em>${esc(index)} ↗</em>
   </button>`;
 }
 
-function deskRival(rival) {
+function deskRival(rival, index = 0) {
   const day = rival.day || {};
   const launches = Number(day.launches) || 0;
   const paid = launches ? `${Math.round((Number(day.paid) || 0) / launches * 100)}% paid` : "No launches";
   const gap = Number.isFinite(Number(day.gap)) && Number(day.gap) > 0 ? `${spanPhrase(day.gap)} after funding` : "";
   const hour = Number.isInteger(day.hour) ? `hot ${pad2(day.hour)}:00` : "";
   const detail = [paid, gap, hour].filter(Boolean).join(" · ");
-  return `<button class="desk-row" type="button" data-act="desk-rival" data-id="${esc(rival.id)}">
-    <i class="swatch" style="background:${esc(rival.color || "#d6f25c")}"></i>
+  return `<button class="board-row" type="button" data-act="desk-rival" data-id="${esc(rival.id)}">
+    <span class="rank">${esc(String(index + 1).padStart(2, "0"))}</span>
+    <i class="swatch" style="background:${esc(rival.color || "#2ec8ea")}"></i>
     <span class="ov-main"><b>${esc(rival.label)}</b><span>${esc(detail)}</span></span>
-    <span class="desk-side"><b>${esc(launches)}</b><small>launches</small></span>
+    <span class="score">${esc(launches)}</span>
   </button>`;
 }
 
@@ -560,7 +620,7 @@ function deskPaidLabel(token) {
   return "Paid";
 }
 
-function deskLaunch(token, buyers) {
+function deskLaunch(token, buyers, index = 0) {
   const funding = [...(token.fundings || [])].sort((a, b) => Number(a.timestamp) - Number(b.timestamp))[0];
   const launched = Number(launchedAt(token)) || 0;
   const gap = launched && funding?.timestamp ? launched - Number(funding.timestamp) : 0;
@@ -571,18 +631,20 @@ function deskLaunch(token, buyers) {
     deskPaidLabel(token),
     buyer ? `${buyer} bought` : "",
   ].filter(Boolean).join(" · ");
-  return `<button class="desk-row" type="button" data-act="drawer-token" data-address="${esc(token.address)}">
-    <i class="swatch" style="background:${esc(funding?.color || "#d6f25c")}"></i>
+  return `<button class="board-row" type="button" data-act="drawer-token" data-address="${esc(token.address)}">
+    <span class="rank">${esc(String(index + 1).padStart(2, "0"))}</span>
+    <i class="swatch" style="background:${esc(funding?.color || "#2ec8ea")}"></i>
     <span class="ov-main"><b>$${esc(token.symbol || "—")}</b><span>${esc(detail)}</span></span>
-    <span class="desk-side"><span class="pill ${esc(token.status)}">${esc(token.status)}</span><b>${esc(formatUsd(token.market_cap))}</b><small>${esc(formatAge(launched))}</small></span>
+    <span class="score">${esc(formatUsd(token.market_cap))}</span>
   </button>`;
 }
 
-function deskFresh(wallet) {
-  return `<button class="desk-row" type="button" data-act="drawer-wallet" data-address="${esc(wallet.address)}">
-    <i class="swatch" style="background:${esc(wallet.color || "#d6f25c")}"></i>
+function deskFresh(wallet, index = 0) {
+  return `<button class="board-row" type="button" data-act="drawer-wallet" data-address="${esc(wallet.address)}">
+    <span class="rank">${esc(String(index + 1).padStart(2, "0"))}</span>
+    <i class="swatch" style="background:${esc(wallet.color || "#2ec8ea")}"></i>
     <span class="ov-main"><b>${esc(shortAddr(wallet.address))}</b><span>${esc(wallet.rival || "Rival")} · ${esc(formatEth(wallet.wei))} ETH</span></span>
-    <span class="desk-side"><small>${esc(formatAge(wallet.at))}</small></span>
+    <span class="score">${esc(formatAge(wallet.at))}</span>
   </button>`;
 }
 
