@@ -201,6 +201,10 @@ const DEFAULTS = {
   trendBotToken: "",
   trendChatId: "",
   trendUpdateOffset: "0",
+  incomeBotToken: "",
+  incomeChatId: "",
+  incomeUpdateOffset: "0",
+  incomeReady: "",
   paidBaseline: "",
   liveSeenBlock: "",
   launchSeenBlock: "",
@@ -333,6 +337,22 @@ export function listTrendChats() {
 
 export function removeTrendChat(chatId) {
   db.prepare("DELETE FROM trend_chats WHERE chat_id = ?").run(String(chatId));
+}
+
+export function saveIncomeChat({ chatId, name, username }) {
+  db.prepare(
+    `INSERT INTO income_chats(chat_id, name, username, started_at)
+     VALUES(?, ?, ?, ?)
+     ON CONFLICT(chat_id) DO UPDATE SET name = excluded.name, username = excluded.username`,
+  ).run(String(chatId), String(name || ""), String(username || ""), nowSec());
+}
+
+export function listIncomeChats() {
+  return db.prepare("SELECT chat_id, name, username, started_at FROM income_chats ORDER BY started_at").all();
+}
+
+export function removeIncomeChat(chatId) {
+  db.prepare("DELETE FROM income_chats WHERE chat_id = ?").run(String(chatId));
 }
 
 export function listTokensSince(since) {
@@ -704,6 +724,7 @@ for (const [name, definition] of [
   ["gmgn_safety", "TEXT"],
   ["gmgn_reason", "TEXT"],
   ["gmgn_checked_at", "INTEGER"],
+  ["income_level", "INTEGER"],
 ]) {
   if (!tokenColumns.some((column) => column.name === name)) {
     db.exec(`ALTER TABLE tokens ADD COLUMN ${name} ${definition}`);
@@ -769,6 +790,13 @@ db.exec(`
   );
 
   CREATE TABLE IF NOT EXISTS trend_chats (
+    chat_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    username TEXT NOT NULL DEFAULT '',
+    started_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS income_chats (
     chat_id TEXT PRIMARY KEY,
     name TEXT NOT NULL DEFAULT '',
     username TEXT NOT NULL DEFAULT '',
@@ -1389,6 +1417,10 @@ export function saveTokenProfit(token, fields) {
      SET profit_wei = ?, profit_buys = ?, profit_sells = ?, profit_block = ?, profit_checked_at = ?
      WHERE address = ?`,
   ).run(fields.wei, fields.buys, fields.sells, fields.block, fields.checkedAt, token);
+}
+
+export function setIncomeLevel(address, level) {
+  db.prepare("UPDATE tokens SET income_level = ? WHERE address = ?").run(Number(level) || 0, String(address || "").toLowerCase());
 }
 
 export function listTokensForGmgn(limit = 4) {
@@ -2094,6 +2126,9 @@ export function snapshot() {
       trendBotToken: "",
       trendBotTokenSet: Boolean(settings.trendBotToken),
       trendUpdateOffset: undefined,
+      incomeBotToken: "",
+      incomeBotTokenSet: Boolean(settings.incomeBotToken),
+      incomeUpdateOffset: undefined,
       buyerBotToken: "",
       buyerBotTokenSet: Boolean(settings.buyerBotToken),
       buyerUpdateOffset: undefined,
@@ -2108,6 +2143,10 @@ export function snapshot() {
       username: chat.username,
     })),
     trendChats: listTrendChats().map((chat) => ({
+      name: chat.name || chat.username || "Teammate",
+      username: chat.username,
+    })),
+    incomeChats: listIncomeChats().map((chat) => ({
       name: chat.name || chat.username || "Teammate",
       username: chat.username,
     })),

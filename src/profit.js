@@ -17,6 +17,7 @@ import {
   setProfitBlock,
   swapTargetCounts,
 } from "./db.js";
+import { beginIncomeBaseline, finishIncomeBaseline, noteIncome } from "./income.js";
 import { nowSec, sleep } from "./util.js";
 
 const READ_RPCS = ["https://rpc.mevblocker.io", "https://rpc.flashbots.net", "https://eth.drpc.org"];
@@ -351,6 +352,7 @@ function writeTotals(token, head, done) {
     block: head,
     checkedAt: done ? nowSec() : token.profit_checked_at || null,
   });
+  noteIncome(token.address);
 }
 
 async function step() {
@@ -408,11 +410,16 @@ async function repairOneSetup() {
 }
 
 function recomputeProfits() {
-  const tokens = listStoredProfits();
-  for (const token of tokens) {
-    writeTotals(token, Number(token.profit_block) || 0, Boolean(token.profit_checked_at));
+  beginIncomeBaseline();
+  try {
+    const tokens = listStoredProfits();
+    for (const token of tokens) {
+      writeTotals(token, Number(token.profit_block) || 0, Boolean(token.profit_checked_at));
+    }
+    console.log("profit initial buys", tokens.length);
+  } finally {
+    finishIncomeBaseline();
   }
-  console.log("profit initial buys", tokens.length);
 }
 
 async function repairCreationSwaps() {

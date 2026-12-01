@@ -35,7 +35,7 @@ import { headBlock } from "./chain.js";
 import { repairTokenLaunches } from "./relate.js";
 import { sendTrendSamples } from "./narrative.js";
 import { startTrendWatch, trendBoard } from "./trends.js";
-import { sendBuyerTest, sendTelegram, startActivityInbox, startBannerWatch, startBuyerInbox, startTelegramInbox, startTrendInbox } from "./telegram.js";
+import { sendBuyerTest, sendTelegram, startActivityInbox, startBannerWatch, startBuyerInbox, startIncomeInbox, startTelegramInbox, startTrendInbox } from "./telegram.js";
 import { realBuyerProgress, realBuyerTrades } from "./realbuyers.js";
 import { ethToWei, normalizeAddress, nowSec, parseApiKeys, zonedUnix } from "./util.js";
 
@@ -453,6 +453,21 @@ app.put("/api/settings", (req, res) => {
     }
     next.trendBotToken = token;
   }
+  if (body.incomeChatId != null) {
+    const chat = String(body.incomeChatId).trim();
+    if (chat && !/^-?\d{1,20}$/.test(chat)) {
+      return res.status(400).json({ error: "Income bot chat id must be the number from your Telegram chat." });
+    }
+    next.incomeChatId = chat;
+  }
+  if (body.clearIncomeToken) next.incomeBotToken = "";
+  else if (typeof body.incomeBotToken === "string" && body.incomeBotToken.trim()) {
+    const token = body.incomeBotToken.trim();
+    if (!/^\d{6,}:[A-Za-z0-9_-]{20,}$/.test(token)) {
+      return res.status(400).json({ error: "That does not look like an income bot token from @BotFather." });
+    }
+    next.incomeBotToken = token;
+  }
   if (next.telegramAlerts === "1") {
     const current = getSettings();
     const token = next.telegramBotToken ?? current.telegramBotToken;
@@ -523,6 +538,7 @@ app.put("/api/settings", (req, res) => {
   saved.telegramBotToken = "";
   saved.activityBotToken = "";
   saved.trendBotToken = "";
+  saved.incomeBotToken = "";
   saved.buyerBotToken = "";
   saved.etherscanApiKey = "";
   res.json(saved);
@@ -604,6 +620,7 @@ app.listen(port, "127.0.0.1", () => {
   startTelegramInbox();
   startActivityInbox();
   startTrendInbox();
+  startIncomeInbox();
   startBannerWatch();
   startBuyerInbox();
   warmScanRange().catch((error) => console.error("scan range", error.message));

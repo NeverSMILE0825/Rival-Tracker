@@ -448,6 +448,7 @@ function paintView() {
     (state.data.telegramChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
     (state.data.activityChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
     (state.data.trendChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
+    (state.data.incomeChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
   ].join("|");
   const y = window.scrollY;
   const previous = view.dataset.key;
@@ -1542,7 +1543,7 @@ const SETTINGS_TABS = [
   ["scan", "Scan", "Set the scan window and how often rivals are checked."],
   ["funding", "Funding", "How much ETH counts as funding, and which wallets stay on the list."],
   ["etherscan", "Etherscan", "Add the API keys used to read wallet history."],
-  ["telegram", "Telegram", "Launch alerts stay on Rival Tracker. Dextools, Dexscreener, and GMGN go to the activity bot."],
+  ["telegram", "Telegram", "Launch alerts stay on Rival Tracker. Activity, trends, and income each have their own bot."],
   ["buyers", "Buyers", "Buy and sell alerts for Buyer Tracker."],
   ["trends", "Trends", "When a shared name counts as rising, trending, exploding, or the whole market."],
 ];
@@ -1768,6 +1769,10 @@ function trendAudience() {
   return chatAudience(state.data.trendChats, "Nobody else has pressed Start on the trend bot yet.");
 }
 
+function incomeAudience() {
+  return chatAudience(state.data.incomeChats, "Nobody else has pressed Start on the income bot yet.");
+}
+
 function buyerAudience() {
   const chats = state.data.buyerChats || [];
   if (!chats.length) return "Nobody else has pressed Start on Buyer Tracker yet.";
@@ -1863,6 +1868,14 @@ function viewSettings() {
         <p class="keys-note">${settings.activityBotTokenSet ? "Activity bot token saved. Paste a new one only if you want to replace it." : "No activity bot token saved yet. Those updates wait until you add one."}</p>
         <input name="activityBotToken" type="password" autocomplete="off" spellcheck="false" placeholder="Activity bot token from @BotFather" />
         <input name="activityChatId" autocomplete="off" spellcheck="false" placeholder="Activity chat id" value="${esc(fieldValue("activityChatId"))}" />
+      </div>
+      <div class="field wide">
+        <label>Income bot</label>
+        <p class="keys-note">Income Tracker sends one alert the first time a token's profit crosses 0.5, 1, 3, 5, or 10 ETH. If it jumps past several lines at once, only the highest line is sent. Press Start in that bot, or paste its chat id.</p>
+        <p class="keys-note">${incomeAudience()}</p>
+        <p class="keys-note">${settings.incomeBotTokenSet ? "Income bot token saved. Paste a new one only if you want to replace it." : "No income bot token saved yet. Income alerts wait until you add one."}</p>
+        <input name="incomeBotToken" type="password" autocomplete="off" spellcheck="false" placeholder="Income bot token from @BotFather" />
+        <input name="incomeChatId" autocomplete="off" spellcheck="false" placeholder="Income chat id" value="${esc(fieldValue("incomeChatId"))}" />
       </div>
     </div>
     <label class="check"><input type="checkbox" name="telegramAlerts" ${checkedSetting("telegramAlerts") ? "checked" : ""}/> Send launch alerts, and activity alerts once the activity bot is saved</label>

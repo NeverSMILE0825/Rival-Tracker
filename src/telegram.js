@@ -8,17 +8,20 @@ import {
   listCompetitors,
   listFundingsForDeployer,
   listActivityChats,
+  listIncomeChats,
   listTelegramChats,
   listTrendChats,
   markAlertBanner,
   onTokenBanner,
   removeActivityChat,
   removeBuyerChat,
+  removeIncomeChat,
   removeTelegramChat,
   removeTrendChat,
   saveActivityChat,
   saveAlertMessage,
   saveBuyerChat,
+  saveIncomeChat,
   saveSettings,
   saveTelegramChat,
   saveTrendChat,
@@ -218,6 +221,97 @@ export async function notifyGmgn(activity) {
   return true;
 }
 
+export async function notifyIncome(token, line) {
+  const settings = getSettings();
+  if (settings.telegramAlerts !== "1") return false;
+  if (!String(settings.incomeBotToken || "").trim()) return false;
+  const address = String(token.address || "").toLowerCase();
+  const created = incomeCreatedAt(token);
+  const incomeAt = nowSec();
+  const links = tokenLinks(address, token.deployer, {
+    pairAddress: token.pair_address,
+    dextoolsUrl: token.dextools_url,
+    dexscreenerUrl: token.dexscreener_url,
+  });
+  links.gmgn = /^0x[a-f0-9]{40}$/.test(address) ? `https://gmgn.ai/eth/token/${address}` : "";
+  const status = incomeStatus(token.status);
+  const venue = incomeVenue(token);
+  const buys = Number(token.profit_buys) || 0;
+  const sells = Number(token.profit_sells) || 0;
+  const move = signedChange(token.price_change_24h);
+  const createdLine = created ? `Created ${eventStamp(created)}` : "";
+  const gap = created ? afterCreation(incomeAt - created) : "";
+  const incomeLine = `Income ${eventStamp(incomeAt)}${gap ? ` · ${gap}` : ""}`;
+  const where = [status, venue].filter(Boolean).map((part) => esc(part)).join(" · ");
+  const text = [
+    `💰 <b>INCOME</b> · over ${esc(line)} ETH`,
+    `$${bold(token.symbol || "TOKEN")}${token.name ? ` — ${esc(token.name)}` : ""}`,
+    where,
+    "",
+    `+${esc(formatEth(token.profit_wei))} ETH · ${buys} ${buys === 1 ? "buy" : "buys"} + ${sells} ${sells === 1 ? "sell" : "sells"}`,
+    `MC ${money(token.market_cap)} · Liq ${money(token.liquidity_usd)}${move ? ` · 24h ${move}` : ""}`,
+    "",
+    createdLine,
+    incomeLine,
+    "",
+    `👤 ${esc(incomeRival(token.deployer))}`,
+    `<code>${esc(address)}</code>`,
+    linkLine(links),
+  ].filter((part) => part != null && part !== false).join("\n").replace(/\n{3,}/g, "\n\n");
+  const photoBuffer = await within(
+    cardImage({
+      symbol: token.symbol,
+      name: token.name,
+      bannerUrl: token.banner_url || "",
+      logoUrl: token.logo_url || logoUrl(address),
+      marketCap: token.market_cap,
+      liquidityUsd: token.liquidity_usd,
+      volume24h: token.volume_24h,
+      priceChange24h: token.price_change_24h,
+      ageLabel: ageLabel(created),
+      createdLabel: eventStamp(created || incomeAt),
+    }).catch(() => null),
+    2200,
+  );
+  await sendTelegram(text, {
+    photo: token.banner_url || token.logo_url || logoUrl(address),
+    photoBuffer,
+    buttons: linkButtons(links),
+    bot: "income",
+  });
+  return true;
+}
+
+function incomeCreatedAt(token) {
+  const created = Number(token.created_at) || 0;
+  const pair = Number(token.pair_created_at) || 0;
+  const block = Number(token.created_block) || 0;
+  if (created > 0 && block > 0) return created;
+  if (created > 0 && (!pair || created <= pair)) return created;
+  return pair || created || 0;
+}
+
+function incomeStatus(status) {
+  const text = String(status || "").trim();
+  if (!text) return "";
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function incomeVenue(token) {
+  const pad = String(token.gmgn_launchpad || "").trim();
+  if (pad) return pad;
+  const dex = String(token.dex || "").toLowerCase();
+  const known = { v2: "Uniswap V2", v3: "Uniswap V3", v4: "Uniswap V4", uniswap: "Uniswap" };
+  if (known[dex]) return known[dex];
+  return dex ? dex.charAt(0).toUpperCase() + dex.slice(1) : "";
+}
+
+function incomeRival(deployer) {
+  const labels = [...new Set(listFundingsForDeployer(deployer).map((row) => row.label).filter(Boolean))];
+  if (labels.length) return labels.join(", ");
+  return rivalLabel(deployer);
+}
+
 function gmgnDetail(activity) {
   const names = { new: "New", bonding: "Almost bonded", migrated: "Migrated" };
   const stage = names[activity.stage] || "";
@@ -248,6 +342,13 @@ const TELEGRAM_BOTS = {
     list: listTrendChats,
     remove: removeTrendChat,
     label: "trend bot",
+  },
+  income: {
+    tokenKey: "incomeBotToken",
+    chatKey: "incomeChatId",
+    list: listIncomeChats,
+    remove: removeIncomeChat,
+    label: "income bot",
   },
 };
 
@@ -577,6 +678,7 @@ async function readTelegramStarts() {
 
 let activityInboxStarted = false;
 let trendInboxStarted = false;
+let incomeInboxStarted = false;
 
 export function startActivityInbox() {
   if (activityInboxStarted) return;
@@ -594,6 +696,29 @@ export function startActivityInbox() {
         });
       } catch (error) {
         console.error("activity inbox", error.message);
+        await sleep(5000);
+      }
+    }
+  };
+  loop();
+}
+
+export function startIncomeInbox() {
+  if (incomeInboxStarted) return;
+  incomeInboxStarted = true;
+  console.log("Income bot is watching for teammates who press Start");
+  const loop = async () => {
+    while (true) {
+      try {
+        await readBotStarts({
+          tokenKey: "incomeBotToken",
+          offsetKey: "incomeUpdateOffset",
+          save: saveIncomeChat,
+          welcome: "You're on the income list. A token shows up here when its profit crosses 0.5, 1, 3, 5, or 10 ETH.",
+          log: "Income subscriber added",
+        });
+      } catch (error) {
+        console.error("income inbox", error.message);
         await sleep(5000);
       }
     }
