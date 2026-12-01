@@ -272,16 +272,49 @@ function rivalLines(tokens, paid, rivals) {
   return [...byRival.values()].sort((a, b) => b.launches - a.launches || a.label.localeCompare(b.label));
 }
 
+function tradeWei(row) {
+  const raw = String(row.amount_wei || "").trim();
+  if (raw) {
+    try {
+      const wei = BigInt(raw);
+      return wei < 0n ? -wei : wei;
+    } catch {
+      /* use the decimal amount below */
+    }
+  }
+  const amount = Number(row.amount);
+  if (!Number.isFinite(amount) || amount <= 0) return 0n;
+  return BigInt(Math.round(amount * 1e18));
+}
+
+function signedEth(wei) {
+  const value = typeof wei === "bigint" ? wei : 0n;
+  if (value === 0n) return "0 ETH";
+  const negative = value < 0n;
+  return `${negative ? "-" : "+"}${formatEth((negative ? -value : value).toString())} ETH`;
+}
+
 function buyerLines(trades, buyers) {
   const byBuyer = new Map();
-  for (const buyer of buyers) byBuyer.set(buyer.id, { label: buyer.label || "Buyer", buys: 0, sells: 0 });
+  for (const buyer of buyers) byBuyer.set(buyer.id, { label: buyer.label || "Buyer", buys: 0, sells: 0, net: 0n });
   for (const trade of trades) {
-    const bag = byBuyer.get(trade.buyerId) || { label: trade.buyer || "Buyer", buys: 0, sells: 0 };
-    if (trade.side === "sell") bag.sells += 1;
-    else bag.buys += 1;
+    const bag = byBuyer.get(trade.buyerId) || { label: trade.buyer || "Buyer", buys: 0, sells: 0, net: 0n };
+    const wei = tradeWei(trade);
+    if (trade.side === "sell") {
+      bag.sells += 1;
+      bag.net -= wei;
+    } else {
+      bag.buys += 1;
+      bag.net += wei;
+    }
     byBuyer.set(trade.buyerId, bag);
   }
   return [...byBuyer.values()].sort((a, b) => b.buys + b.sells - (a.buys + a.sells) || a.label.localeCompare(b.label));
+}
+
+function buyerText(buyer, withState) {
+  const state = withState ? "active · " : "";
+  return `${esc(buyer.label)} · ${state}${buyer.buys} buys + ${buyer.sells} sells · ${signedEth(buyer.net)}`;
 }
 
 function tradeLeaders(trades, known) {
@@ -369,7 +402,7 @@ export function renderReport(period) {
     const activeBuyers = buyers.filter((buyer) => buyer.buys + buyer.sells > 0);
     const quietBuyers = buyers.filter((buyer) => buyer.buys + buyer.sells === 0).map((buyer) => buyer.label);
     pushSection(lines, "Buyers", [
-      ...activeBuyers.map((buyer) => `${esc(buyer.label)} · active · ${buyer.buys} buys + ${buyer.sells} sells`),
+      ...activeBuyers.map((buyer) => buyerText(buyer, true)),
       quietBuyers.length ? `Quiet · ${esc(quietBuyers.join(", "))}` : "",
     ].filter(Boolean));
   } else {
@@ -380,7 +413,7 @@ export function renderReport(period) {
       quiet ? `${quiet} quiet` : "",
     ].filter(Boolean));
     const activeBuyers = buyers.filter((buyer) => buyer.buys + buyer.sells > 0).slice(0, 6);
-    pushSection(lines, "Buyers", activeBuyers.map((buyer) => `${esc(buyer.label)} · ${buyer.buys} buys + ${buyer.sells} sells`));
+    pushSection(lines, "Buyers", activeBuyers.map((buyer) => buyerText(buyer, false)));
   }
 
   if (period.kind === "week" || period.kind === "month") {

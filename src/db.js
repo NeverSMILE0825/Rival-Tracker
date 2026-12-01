@@ -480,7 +480,7 @@ export function reportPaid(from, to) {
 export function reportTrades(from, to) {
   return db
     .prepare(
-      `SELECT b.buyer_id AS buyerId, y.label AS buyer, b.side, b.token_address AS address, IFNULL(t.symbol, '') AS symbol
+      `SELECT b.buyer_id AS buyerId, y.label AS buyer, b.side, b.amount, b.amount_wei, b.token_address AS address, IFNULL(t.symbol, '') AS symbol
        FROM buyer_trades b
        JOIN buyers y ON y.id = b.buyer_id
        LEFT JOIN tokens t ON t.address = b.token_address
