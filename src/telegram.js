@@ -326,7 +326,7 @@ async function sendBuyerTrades(trades) {
   const token = String(settings.buyerBotToken || "").trim();
   const chatIds = buyerDestinationChats(settings);
   if (!token || !chatIds.length || !trades?.length) return;
-  const zone = buyerZone(settings);
+  const zone = 9;
   const caps = new Map();
   for (const trade of trades) {
     const address = String(trade.tokenAddress || "").toLowerCase();
@@ -353,7 +353,7 @@ export async function sendBuyerTest(override = {}) {
   const token = String(override.token || settings.buyerBotToken || "").trim();
   const chatIds = buyerDestinationChats(settings, override.chatId);
   if (!token || !chatIds.length) throw new Error("Add a Buyer Tracker token and a chat id first.");
-  const zone = buyerZone(settings);
+  const zone = 9;
   const when = nowSec() - 8;
   const { text, buttons } = buyerMessage(
     {
@@ -389,11 +389,6 @@ function afterCreation(delta) {
   const days = Math.floor(hours / 24);
   const hrs = hours % 24;
   return hrs ? `${days}d ${hrs}h after creation` : `${days}d after creation`;
-}
-
-function buyerZone(settings) {
-  const offset = Number(settings.timezoneOffset);
-  return Number.isFinite(offset) ? offset : 9;
 }
 
 function signedEth(wei) {
@@ -714,7 +709,14 @@ function caption(info) {
 
 function eventStamp(unix) {
   if (!unix) return "";
-  return `${formatKst(unix, -5)} UTC-5`;
+  return `${formatKst(unix, 9)} UTC+9`;
+}
+
+function clockInUtc9(captionText, eventAt) {
+  const text = String(captionText || "");
+  const stamp = eventStamp(eventAt);
+  if (!text || !stamp || !text.includes("UTC-5")) return text;
+  return text.replace(/Event [^\n]*UTC-5/g, `Event ${stamp}`);
 }
 
 function lagLabel(eventUnix, detectedUnix) {
@@ -963,7 +965,7 @@ async function refreshAlertBanner(address) {
   const bot = String(settings.telegramBotToken || "").trim();
   if (!bot) return;
   for (const row of messages) {
-    const text = row.caption || caption({
+    const text = clockInUtc9(row.caption, launchedAt) || caption({
       emoji: "🚀",
       title: "NEW LAUNCH",
       symbol: token.symbol,
