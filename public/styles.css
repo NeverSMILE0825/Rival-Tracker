@@ -62,6 +62,23 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .nav button.active .count { color: var(--cyan); }
 
 .main { width: min(1180px, calc(100% - 48px)); margin: 0 auto; padding: 28px 0 72px; min-width: 0; }
+body[data-route="tokens"] .main { width: calc(100% - 32px); max-width: none; }
+body[data-route="tokens"] .table-scroll { overflow-x: hidden; overflow-y: auto; }
+body[data-route="tokens"] table { width: 100%; table-layout: fixed; }
+body[data-route="tokens"] th,
+body[data-route="tokens"] td { padding: 8px; }
+body[data-route="tokens"] th { height: auto; white-space: normal; line-height: 1.25; }
+body[data-route="tokens"] th .sort { white-space: normal; }
+body[data-route="tokens"] tbody td { height: auto; }
+body[data-route="tokens"] td.token-cell { overflow: hidden; }
+body[data-route="tokens"] .token-line,
+body[data-route="tokens"] .token-name { min-width: 0; max-width: 100%; }
+body[data-route="tokens"] .token-name { display: block; overflow: hidden; text-overflow: ellipsis; }
+body[data-route="tokens"] td.gmgn-cell,
+body[data-route="tokens"] td.paid-cell,
+body[data-route="tokens"] td.profit-cell { white-space: normal; overflow: visible; }
+body[data-route="tokens"] .gmgn-line { max-width: 100%; }
+body[data-route="tokens"] .token-thumb { width: 48px; }
 .page-head { margin-bottom: 8px; }
 .kicker { margin: 0 0 8px; color: var(--cyan); font-size: 12px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
 .page-head h2 { margin: 0; font-size: 40px; line-height: 1; letter-spacing: -0.045em; font-weight: 800; }

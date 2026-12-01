@@ -794,19 +794,19 @@ function viewTokens() {
     </div>
     ${dataTable(
       [
-        { label: "Status", key: "status", type: "text" },
-        { label: "Token", key: "symbol", type: "text" },
-        { label: "Rival", key: "rival", type: "text" },
-        { label: `Launched (${zoneLabel()})`, key: "launched", type: "number" },
-        { label: "Liquidity", key: "liquidity", type: "number", align: "right" },
-        { label: "MCap", key: "mcap", type: "number", align: "right" },
-        { label: "ATH", key: "ath", type: "number", align: "right" },
-        { label: "Profit", key: "profit", type: "number", align: "right" },
-        { label: "24h", key: "change", type: "number", align: "right" },
-        { label: "Total tx", key: "txTotal", type: "number", align: "right" },
-        { label: "24h tx", key: "tx24h", type: "number", align: "right" },
-        { label: "Paid Status", key: "paid", type: "number" },
-        { label: "GMGN", key: "gmgn", type: "text" },
+        { label: "Status", key: "status", type: "text", width: "7%" },
+        { label: "Token", key: "symbol", type: "text", width: "18%" },
+        { label: "Rival", key: "rival", type: "text", width: "7%" },
+        { label: `Launched (${zoneLabel()})`, key: "launched", type: "number", width: "11%" },
+        { label: "Liquidity", key: "liquidity", type: "number", align: "right", width: "6%" },
+        { label: "MCap", key: "mcap", type: "number", align: "right", width: "6%" },
+        { label: "ATH", key: "ath", type: "number", align: "right", width: "6%" },
+        { label: "Profit", key: "profit", type: "number", align: "right", width: "11%" },
+        { label: "24h", key: "change", type: "number", align: "right", width: "5%" },
+        { label: "Total tx", key: "txTotal", type: "number", align: "right", width: "5%" },
+        { label: "24h tx", key: "tx24h", type: "number", align: "right", width: "5%" },
+        { label: "Paid", key: "paid", type: "number", width: "6%" },
+        { label: "GMGN", key: "gmgn", type: "text", width: "7%" },
       ],
       displayTokenRows(),
       tokenRow,
@@ -970,7 +970,7 @@ function tokenRow(token) {
     <td class="num">${esc(formatUsd(token.liquidity))}</td>
     <td class="num">${esc(formatUsd(token.mcap))}</td>
     <td class="num" title="${esc(exactUsd(token.ath))}">${esc(formatUsd(token.ath))}</td>
-    <td class="num">${profitCell(token)}</td>
+    <td class="num profit-cell">${profitCell(token)}</td>
     <td class="num">${changeCell(token.change)}</td>
     <td class="num">${esc(formatCount(token.txTotal))}</td>
     <td class="num">${esc(formatCount(token.tx24h))}</td>
@@ -1149,9 +1149,13 @@ function dataTable(columns, rows, render, emptyTitle, emptyBody, total = null) {
       <div class="empty"><h3>${esc(emptyTitle)}</h3><p>${esc(emptyBody)}</p></div>
     </div>`;
   }
+  const cols = defs.some((column) => column.width)
+    ? `<colgroup>${defs.map((column) => `<col style="width:${esc(column.width || "auto")}">`).join("")}</colgroup>`
+    : "";
   return `<div class="table-panel">
     <div class="table-scroll">
       <table>
+        ${cols}
         <thead><tr>${defs.map(headerCell).join("")}</tr></thead>
         <tbody>${page.rows.map(render).join("")}</tbody>
       </table>
