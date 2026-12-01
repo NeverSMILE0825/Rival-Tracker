@@ -35,7 +35,7 @@ import { headBlock } from "./chain.js";
 import { repairTokenLaunches } from "./relate.js";
 import { sendTrendSamples } from "./narrative.js";
 import { startTrendWatch, trendBoard } from "./trends.js";
-import { sendBuyerTest, sendTelegram, startBannerWatch, startBuyerInbox, startTelegramInbox } from "./telegram.js";
+import { sendBuyerTest, sendTelegram, startActivityInbox, startBannerWatch, startBuyerInbox, startTelegramInbox, startTrendInbox } from "./telegram.js";
 import { realBuyerProgress, realBuyerTrades } from "./realbuyers.js";
 import { ethToWei, normalizeAddress, nowSec, parseApiKeys, zonedUnix } from "./util.js";
 
@@ -423,6 +423,36 @@ app.put("/api/settings", (req, res) => {
     next.telegramBotToken = token;
   }
   if (body.telegramAlerts != null) next.telegramAlerts = body.telegramAlerts ? "1" : "0";
+  if (body.activityChatId != null) {
+    const chat = String(body.activityChatId).trim();
+    if (chat && !/^-?\d{1,20}$/.test(chat)) {
+      return res.status(400).json({ error: "Activity bot chat id must be the number from your Telegram chat." });
+    }
+    next.activityChatId = chat;
+  }
+  if (body.clearActivityToken) next.activityBotToken = "";
+  else if (typeof body.activityBotToken === "string" && body.activityBotToken.trim()) {
+    const token = body.activityBotToken.trim();
+    if (!/^\d{6,}:[A-Za-z0-9_-]{20,}$/.test(token)) {
+      return res.status(400).json({ error: "That does not look like an activity bot token from @BotFather." });
+    }
+    next.activityBotToken = token;
+  }
+  if (body.trendChatId != null) {
+    const chat = String(body.trendChatId).trim();
+    if (chat && !/^-?\d{1,20}$/.test(chat)) {
+      return res.status(400).json({ error: "Trend bot chat id must be the number from your Telegram chat." });
+    }
+    next.trendChatId = chat;
+  }
+  if (body.clearTrendToken) next.trendBotToken = "";
+  else if (typeof body.trendBotToken === "string" && body.trendBotToken.trim()) {
+    const token = body.trendBotToken.trim();
+    if (!/^\d{6,}:[A-Za-z0-9_-]{20,}$/.test(token)) {
+      return res.status(400).json({ error: "That does not look like a trend bot token from @BotFather." });
+    }
+    next.trendBotToken = token;
+  }
   if (next.telegramAlerts === "1") {
     const current = getSettings();
     const token = next.telegramBotToken ?? current.telegramBotToken;
@@ -491,6 +521,8 @@ app.put("/api/settings", (req, res) => {
   }
   const saved = saveSettings(next);
   saved.telegramBotToken = "";
+  saved.activityBotToken = "";
+  saved.trendBotToken = "";
   saved.buyerBotToken = "";
   saved.etherscanApiKey = "";
   res.json(saved);
@@ -570,6 +602,8 @@ app.listen(port, "127.0.0.1", () => {
   startTrendWatch();
   repairTokenLaunches().catch((error) => console.error("launch time", error.message));
   startTelegramInbox();
+  startActivityInbox();
+  startTrendInbox();
   startBannerWatch();
   startBuyerInbox();
   warmScanRange().catch((error) => console.error("scan range", error.message));

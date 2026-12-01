@@ -195,6 +195,12 @@ const DEFAULTS = {
   telegramAlerts: "0",
   telegramSince: "",
   telegramUpdateOffset: "0",
+  activityBotToken: "",
+  activityChatId: "",
+  activityUpdateOffset: "0",
+  trendBotToken: "",
+  trendChatId: "",
+  trendUpdateOffset: "0",
   paidBaseline: "",
   liveSeenBlock: "",
   launchSeenBlock: "",
@@ -295,6 +301,38 @@ export function listBuyerChats() {
 
 export function removeBuyerChat(chatId) {
   db.prepare("DELETE FROM buyer_chats WHERE chat_id = ?").run(String(chatId));
+}
+
+export function saveActivityChat({ chatId, name, username }) {
+  db.prepare(
+    `INSERT INTO activity_chats(chat_id, name, username, started_at)
+     VALUES(?, ?, ?, ?)
+     ON CONFLICT(chat_id) DO UPDATE SET name = excluded.name, username = excluded.username`,
+  ).run(String(chatId), String(name || ""), String(username || ""), nowSec());
+}
+
+export function listActivityChats() {
+  return db.prepare("SELECT chat_id, name, username, started_at FROM activity_chats ORDER BY started_at").all();
+}
+
+export function removeActivityChat(chatId) {
+  db.prepare("DELETE FROM activity_chats WHERE chat_id = ?").run(String(chatId));
+}
+
+export function saveTrendChat({ chatId, name, username }) {
+  db.prepare(
+    `INSERT INTO trend_chats(chat_id, name, username, started_at)
+     VALUES(?, ?, ?, ?)
+     ON CONFLICT(chat_id) DO UPDATE SET name = excluded.name, username = excluded.username`,
+  ).run(String(chatId), String(name || ""), String(username || ""), nowSec());
+}
+
+export function listTrendChats() {
+  return db.prepare("SELECT chat_id, name, username, started_at FROM trend_chats ORDER BY started_at").all();
+}
+
+export function removeTrendChat(chatId) {
+  db.prepare("DELETE FROM trend_chats WHERE chat_id = ?").run(String(chatId));
 }
 
 export function listTokensSince(since) {
@@ -717,6 +755,20 @@ db.exec(`
   );
 
   CREATE TABLE IF NOT EXISTS buyer_chats (
+    chat_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    username TEXT NOT NULL DEFAULT '',
+    started_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS activity_chats (
+    chat_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    username TEXT NOT NULL DEFAULT '',
+    started_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS trend_chats (
     chat_id TEXT PRIMARY KEY,
     name TEXT NOT NULL DEFAULT '',
     username TEXT NOT NULL DEFAULT '',
@@ -2036,12 +2088,26 @@ export function snapshot() {
       telegramBotToken: "",
       telegramBotTokenSet: Boolean(settings.telegramBotToken),
       telegramUpdateOffset: undefined,
+      activityBotToken: "",
+      activityBotTokenSet: Boolean(settings.activityBotToken),
+      activityUpdateOffset: undefined,
+      trendBotToken: "",
+      trendBotTokenSet: Boolean(settings.trendBotToken),
+      trendUpdateOffset: undefined,
       buyerBotToken: "",
       buyerBotTokenSet: Boolean(settings.buyerBotToken),
       buyerUpdateOffset: undefined,
       liveSeenBlock: undefined,
     },
     telegramChats: listTelegramChats().map((chat) => ({
+      name: chat.name || chat.username || "Teammate",
+      username: chat.username,
+    })),
+    activityChats: listActivityChats().map((chat) => ({
+      name: chat.name || chat.username || "Teammate",
+      username: chat.username,
+    })),
+    trendChats: listTrendChats().map((chat) => ({
       name: chat.name || chat.username || "Teammate",
       username: chat.username,
     })),

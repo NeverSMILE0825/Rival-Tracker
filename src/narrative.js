@@ -158,12 +158,13 @@ function collect(token) {
 
 async function deliver(pending) {
   for (const item of pending) {
-    await sendTelegram(trendText(item), { buttons: { inline_keyboard: [] } });
+    await sendTelegram(trendText(item), { buttons: { inline_keyboard: [] }, bot: "trend" });
   }
 }
 
 export function watchNarrative(token) {
   try {
+    if (!String(getSettings().trendBotToken || "").trim()) return;
     const pending = collect(token);
     if (!pending.length) return;
     deliver(pending).catch((error) => console.error("narrative", error.message));
@@ -173,6 +174,9 @@ export function watchNarrative(token) {
 }
 
 export async function sendTrendSamples() {
+  if (!String(getSettings().trendBotToken || "").trim()) {
+    throw new Error("Add the trend bot token and a chat id first.");
+  }
   const config = trendConfig();
   const samples = [
     { level: "rising", count: config.levels[0].count, symbols: ["JIMMY"] },
@@ -188,7 +192,7 @@ export async function sendTrendSamples() {
         minutes: config.minutes,
         sample: true,
       }),
-      { buttons: { inline_keyboard: [] } },
+      { buttons: { inline_keyboard: [] }, bot: "trend" },
     );
   }
 }

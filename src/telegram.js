@@ -7,15 +7,21 @@ import {
   listBuyerChats,
   listCompetitors,
   listFundingsForDeployer,
+  listActivityChats,
   listTelegramChats,
+  listTrendChats,
   markAlertBanner,
   onTokenBanner,
+  removeActivityChat,
   removeBuyerChat,
   removeTelegramChat,
+  removeTrendChat,
+  saveActivityChat,
   saveAlertMessage,
   saveBuyerChat,
   saveSettings,
   saveTelegramChat,
+  saveTrendChat,
 } from "./db.js";
 import { lookupLaunchMarket, lookupTradeCap } from "./market.js";
 import { renderAlertCard } from "./card.js";
@@ -85,6 +91,7 @@ export async function notifyLaunch(launch) {
 export async function notifyPaid(payment) {
   const settings = getSettings();
   if (settings.telegramAlerts !== "1") return false;
+  if (!String(settings.activityBotToken || "").trim()) return false;
   const fundings = listFundingsForDeployer(payment.deployer);
   const rival = fundings[0]?.label || rivalLabel(payment.deployer);
   let pairAddress = payment.pair_address || "";
@@ -151,7 +158,7 @@ export async function notifyPaid(payment) {
     photo,
     photoBuffer,
     buttons: linkButtons(links),
-    replyTo: replyMap(payment.token_address),
+    bot: "activity",
   });
   return true;
 }
@@ -159,6 +166,7 @@ export async function notifyPaid(payment) {
 export async function notifyGmgn(activity) {
   const settings = getSettings();
   if (settings.telegramAlerts !== "1") return false;
+  if (!String(settings.activityBotToken || "").trim()) return false;
   const address = String(activity.token_address || "").toLowerCase();
   const launched = Number(activity.created_at) || Number(activity.pair_created_at) || 0;
   const detectedAt = Number(activity.detected_at) || nowSec();
@@ -205,7 +213,7 @@ export async function notifyGmgn(activity) {
     photo: activity.banner_url || activity.logo_url || logoUrl(address),
     photoBuffer,
     buttons: linkButtons(links),
-    replyTo: replyMap(address),
+    bot: "activity",
   });
   return true;
 }
@@ -219,12 +227,37 @@ function gmgnDetail(activity) {
   return [stageText, activity.launchpad, safety].filter(Boolean).join(" · ");
 }
 
+const TELEGRAM_BOTS = {
+  launch: {
+    tokenKey: "telegramBotToken",
+    chatKey: "telegramChatId",
+    list: listTelegramChats,
+    remove: removeTelegramChat,
+    label: "launch bot",
+  },
+  activity: {
+    tokenKey: "activityBotToken",
+    chatKey: "activityChatId",
+    list: listActivityChats,
+    remove: removeActivityChat,
+    label: "activity bot",
+  },
+  trend: {
+    tokenKey: "trendBotToken",
+    chatKey: "trendChatId",
+    list: listTrendChats,
+    remove: removeTrendChat,
+    label: "trend bot",
+  },
+};
+
 export async function sendTelegram(text, override = {}) {
   const settings = getSettings();
-  const token = String(override.token || settings.telegramBotToken || "").trim();
+  const bot = TELEGRAM_BOTS[override.bot] || TELEGRAM_BOTS.launch;
+  const token = String(override.token || settings[bot.tokenKey] || "").trim();
   const explicit = String(override.chatId || "").trim();
-  const chatIds = explicit ? [explicit] : destinationChats(settings);
-  if (!token || !chatIds.length) throw new Error("Add a bot token and a chat id first.");
+  const chatIds = explicit ? [explicit] : destinationChats(settings, bot);
+  if (!token || !chatIds.length) throw new Error(`Add a ${bot.label} token and a chat id first.`);
   const buttons = override.buttons === undefined ? sampleButtons() : override.buttons;
   const captionText = captionWithinLimit(text);
   let sent = 0;
@@ -237,7 +270,7 @@ export async function sendTelegram(text, override = {}) {
       if (result?.message_id) saved.push({ chatId, messageId: result.message_id });
     } catch (error) {
       lastError = error;
-      if (/blocked|deactivated|chat not found/i.test(error.message)) removeTelegramChat(chatId);
+      if (/blocked|deactivated|chat not found/i.test(error.message)) bot.remove(chatId);
       console.error("telegram", error.message);
     }
   }
@@ -256,10 +289,11 @@ export async function sendTelegram(text, override = {}) {
   return saved;
 }
 
-function destinationChats(settings) {
+function destinationChats(settings, bot) {
   const ids = new Set();
-  if (settings.telegramChatId) ids.add(String(settings.telegramChatId));
-  for (const chat of listTelegramChats()) ids.add(String(chat.chat_id));
+  const saved = settings[bot.chatKey];
+  if (saved) ids.add(String(saved));
+  for (const chat of bot.list()) ids.add(String(chat.chat_id));
   return [...ids];
 }
 
@@ -532,13 +566,72 @@ export function startBuyerInbox() {
 }
 
 async function readTelegramStarts() {
+  await readBotStarts({
+    tokenKey: "telegramBotToken",
+    offsetKey: "telegramUpdateOffset",
+    save: saveTelegramChat,
+    welcome: "You're on the Rival Tracker list. New token launches will show up in this chat.",
+    log: "Telegram subscriber added",
+  });
+}
+
+let activityInboxStarted = false;
+let trendInboxStarted = false;
+
+export function startActivityInbox() {
+  if (activityInboxStarted) return;
+  activityInboxStarted = true;
+  console.log("Activity bot is watching for teammates who press Start");
+  const loop = async () => {
+    while (true) {
+      try {
+        await readBotStarts({
+          tokenKey: "activityBotToken",
+          offsetKey: "activityUpdateOffset",
+          save: saveActivityChat,
+          welcome: "You're on the activity list. Dextools, Dexscreener, and GMGN updates will show up in this chat.",
+          log: "Activity subscriber added",
+        });
+      } catch (error) {
+        console.error("activity inbox", error.message);
+        await sleep(5000);
+      }
+    }
+  };
+  loop();
+}
+
+export function startTrendInbox() {
+  if (trendInboxStarted) return;
+  trendInboxStarted = true;
+  console.log("Trend bot is watching for teammates who press Start");
+  const loop = async () => {
+    while (true) {
+      try {
+        await readBotStarts({
+          tokenKey: "trendBotToken",
+          offsetKey: "trendUpdateOffset",
+          save: saveTrendChat,
+          welcome: "You're on the trend list. Rising names and market-wide runs will show up in this chat.",
+          log: "Trend subscriber added",
+        });
+      } catch (error) {
+        console.error("trend inbox", error.message);
+        await sleep(5000);
+      }
+    }
+  };
+  loop();
+}
+
+async function readBotStarts({ tokenKey, offsetKey, save, welcome, log }) {
   const settings = getSettings();
-  const token = String(settings.telegramBotToken || "").trim();
+  const token = String(settings[tokenKey] || "").trim();
   if (!token) {
     await sleep(5000);
     return;
   }
-  const offset = Number(settings.telegramUpdateOffset) || 0;
+  const offset = Number(settings[offsetKey]) || 0;
   let response;
   try {
     response = await fetch(`https://api.telegram.org/bot${token}/getUpdates`, {
@@ -557,7 +650,7 @@ async function readTelegramStarts() {
   }
   const data = await response.json().catch(() => ({}));
   if (!data.ok) {
-    console.error("telegram inbox", data.description || response.status);
+    console.error(log, data.description || response.status);
     await sleep(5000);
     return;
   }
@@ -568,18 +661,18 @@ async function readTelegramStarts() {
     const text = String(message?.text || "");
     if (!message?.chat?.id || !text.startsWith("/start")) continue;
     const name = [message.from?.first_name, message.from?.last_name].filter(Boolean).join(" ");
-    saveTelegramChat({
+    save({
       chatId: message.chat.id,
       name,
       username: message.from?.username || "",
     });
-    console.log("Telegram subscriber added");
+    console.log(log);
     await postTelegram(token, "sendMessage", {
       chat_id: message.chat.id,
-      text: "You're on the Rival Tracker list. New launches and paid alerts will show up in this chat.",
-    }).catch((error) => console.error("telegram welcome", error.message));
+      text: welcome,
+    }).catch((error) => console.error(log, error.message));
   }
-  if (next !== offset) saveSettings({ telegramUpdateOffset: String(next) });
+  if (next !== offset) saveSettings({ [offsetKey]: String(next) });
 }
 
 async function readBuyerStarts() {

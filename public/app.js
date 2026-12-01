@@ -446,6 +446,8 @@ function paintView() {
     state.listPage?.key || "",
     state.listPage?.total || 0,
     (state.data.telegramChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
+    (state.data.activityChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
+    (state.data.trendChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
   ].join("|");
   const y = window.scrollY;
   const previous = view.dataset.key;
@@ -1540,7 +1542,7 @@ const SETTINGS_TABS = [
   ["scan", "Scan", "Set the scan window and how often rivals are checked."],
   ["funding", "Funding", "How much ETH counts as funding, and which wallets stay on the list."],
   ["etherscan", "Etherscan", "Add the API keys used to read wallet history."],
-  ["telegram", "Telegram", "Launch and paid-promotion alerts for the launch bot."],
+  ["telegram", "Telegram", "Launch alerts stay on Rival Tracker. Dextools, Dexscreener, and GMGN go to the activity bot."],
   ["buyers", "Buyers", "Buy and sell alerts for Buyer Tracker."],
   ["trends", "Trends", "When a shared name counts as rising, trending, exploding, or the whole market."],
 ];
@@ -1747,12 +1749,23 @@ function scanRangeFields() {
     ${whenPicker("End", "scanEndDate", "scanEnd", { act: "current-time", label: "Now" })}`;
 }
 
-function telegramAudience() {
-  const chats = state.data.telegramChats || [];
-  if (!chats.length) return "Nobody else has pressed Start yet.";
+function chatAudience(chats, empty) {
+  if (!chats?.length) return empty;
   return chats
     .map((chat) => (chat.username ? `${chat.name} (@${chat.username})` : chat.name))
     .join(", ");
+}
+
+function telegramAudience() {
+  return chatAudience(state.data.telegramChats, "Nobody else has pressed Start yet.");
+}
+
+function activityAudience() {
+  return chatAudience(state.data.activityChats, "Nobody else has pressed Start on the activity bot yet.");
+}
+
+function trendAudience() {
+  return chatAudience(state.data.trendChats, "Nobody else has pressed Start on the trend bot yet.");
 }
 
 function buyerAudience() {
@@ -1837,14 +1850,22 @@ function viewSettings() {
     `<div class="settings">
       <div class="field wide">
         <label>Telegram alerts</label>
-        <p class="keys-note">Leave Live on in the header so new transactions keep getting read. Fast Mode switches launch alerts to new Dextools pairs and paid alerts to the Dextools and Dexscreener boards. Alerts cover events from the moment you turn them on.</p>
-        <p class="keys-note">Anyone who presses Start in the bot gets the same alerts. ${telegramAudience()}</p>
-        <p class="keys-note">${settings.telegramBotTokenSet ? "Bot token saved. Paste a new one only if you want to replace it." : "No bot token saved yet."}</p>
-        <input name="telegramBotToken" type="password" autocomplete="off" spellcheck="false" placeholder="Bot token from @BotFather" />
-        <input name="telegramChatId" autocomplete="off" spellcheck="false" placeholder="Chat id" value="${esc(fieldValue("telegramChatId"))}" />
+        <p class="keys-note">Leave Live on in the header so new transactions keep getting read. This bot only sends a new token launch. Dextools, Dexscreener, and GMGN updates go to the activity bot below.</p>
+        <p class="keys-note">Anyone who presses Start in the launch bot gets the same launch alerts. ${telegramAudience()}</p>
+        <p class="keys-note">${settings.telegramBotTokenSet ? "Launch bot token saved. Paste a new one only if you want to replace it." : "No launch bot token saved yet."}</p>
+        <input name="telegramBotToken" type="password" autocomplete="off" spellcheck="false" placeholder="Rival Tracker token from @BotFather" />
+        <input name="telegramChatId" autocomplete="off" spellcheck="false" placeholder="Launch chat id" value="${esc(fieldValue("telegramChatId"))}" />
+      </div>
+      <div class="field wide">
+        <label>Activity bot</label>
+        <p class="keys-note">Create a second bot in @BotFather. It only sends Dextools, Dexscreener, and GMGN updates. Press Start in that bot, or paste its chat id.</p>
+        <p class="keys-note">${activityAudience()}</p>
+        <p class="keys-note">${settings.activityBotTokenSet ? "Activity bot token saved. Paste a new one only if you want to replace it." : "No activity bot token saved yet. Those updates wait until you add one."}</p>
+        <input name="activityBotToken" type="password" autocomplete="off" spellcheck="false" placeholder="Activity bot token from @BotFather" />
+        <input name="activityChatId" autocomplete="off" spellcheck="false" placeholder="Activity chat id" value="${esc(fieldValue("activityChatId"))}" />
       </div>
     </div>
-    <label class="check"><input type="checkbox" name="telegramAlerts" ${checkedSetting("telegramAlerts") ? "checked" : ""}/> Send a Telegram card for each new launch and paid promotion</label>
+    <label class="check"><input type="checkbox" name="telegramAlerts" ${checkedSetting("telegramAlerts") ? "checked" : ""}/> Send launch alerts, and activity alerts once the activity bot is saved</label>
     <div class="actions">
       <button class="btn" type="button" data-act="telegram-test">Send test message</button>
       <button class="btn" type="button" data-act="clear-telegram">Remove Telegram token</button>
@@ -1873,7 +1894,11 @@ function viewSettings() {
     `<div class="settings">
       <div class="field wide">
         <label>Narrative trends</label>
-        <p class="keys-note">Counts every ETH and WETH pair on Dextools live that shares a name or ticker inside the window. Rival tokens are not required. Rising is the start. Trending means it has caught on. Exploding means it is running. The last count means the whole market is on that name. Alerts go out on the launch bot. The Trends page can show 1h, 6h, 12h, 24h, 3d, and 7d.</p>
+        <p class="keys-note">Counts every ETH and WETH pair on Dextools live that shares a name or ticker inside the window. Rival tokens are not required. Rising is the start. Trending means it has caught on. Exploding means it is running. The last count means the whole market is on that name. These alerts go to their own bot, not the launch chat. The Trends page can show 1h, 6h, 12h, 24h, 3d, and 7d.</p>
+        <p class="keys-note">Create a third bot in @BotFather. Press Start in that bot, or paste its chat id. ${trendAudience()}</p>
+        <p class="keys-note">${settings.trendBotTokenSet ? "Trend bot token saved. Paste a new one only if you want to replace it." : "No trend bot token saved yet. Trend alerts wait until you add one."}</p>
+        <input name="trendBotToken" type="password" autocomplete="off" spellcheck="false" placeholder="Trend bot token from @BotFather" />
+        <input name="trendChatId" autocomplete="off" spellcheck="false" placeholder="Trend chat id" value="${esc(fieldValue("trendChatId"))}" />
       </div>
       <div class="field"><label>Window (minutes)</label><input name="trendWindowMin" type="number" min="5" max="1440" step="1" value="${esc(fieldValue("trendWindowMin") || "60")}" /></div>
       <div class="field"><label>Rising count</label><input name="trendRising" type="number" min="2" max="500" step="1" value="${esc(fieldValue("trendRising") || "3")}" /></div>
