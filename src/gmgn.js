@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { listTokensForAth, saveTokenAth } from "./db.js";
+import { listTokensForAth, listTokensForGmgn, saveTokenAth, saveTokenGmgn } from "./db.js";
 import { sleep } from "./util.js";
 
 const port = 9334;
@@ -11,7 +11,27 @@ const profile = path.join(root, "data", "gmgn-chrome");
 const chromePath = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
 
 let pageSocket = null;
+let pageChain = Promise.resolve();
 let started = false;
+let gmgnStarted = false;
+
+function enqueue(task) {
+  const run = pageChain.then(task, task);
+  pageChain = run.then(
+    () => {},
+    () => {},
+  );
+  return run;
+}
+
+function dropSocket(ws) {
+  try {
+    ws.close();
+  } catch {
+    // The page socket is already gone.
+  }
+  if (pageSocket === ws) pageSocket = null;
+}
 
 function send(ws, method, params = {}, timeout = 20000) {
   const id = Math.floor(Math.random() * 1e9);
@@ -19,10 +39,16 @@ function send(ws, method, params = {}, timeout = 20000) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       ws.removeEventListener("message", onMessage);
+      dropSocket(ws);
       reject(new Error("GMGN browser timed out"));
     }, timeout);
     const onMessage = (event) => {
-      const message = JSON.parse(event.data);
+      let message;
+      try {
+        message = JSON.parse(event.data);
+      } catch {
+        return;
+      }
       if (message.id !== id) return;
       clearTimeout(timer);
       ws.removeEventListener("message", onMessage);
@@ -101,6 +127,10 @@ async function ensureSocket() {
 }
 
 async function fetchAth(addresses) {
+  return enqueue(() => readAth(addresses));
+}
+
+async function readAth(addresses) {
   const ws = await ensureSocket();
   const message = await send(ws, "Runtime.evaluate", {
     expression: `(async () => {
@@ -137,6 +167,10 @@ async function fetchAth(addresses) {
 export async function tokenCreation(address) {
   const token = String(address || "").toLowerCase();
   if (!/^0x[a-f0-9]{40}$/.test(token)) return null;
+  return enqueue(() => readCreation(token));
+}
+
+async function readCreation(token) {
   const ws = await ensureSocket();
   const message = await send(ws, "Runtime.evaluate", {
     expression: `(async () => {
@@ -159,18 +193,223 @@ export async function tokenCreation(address) {
   return createdAt > 0 ? { createdAt } : null;
 }
 
+const LAUNCHPADS = {
+  stockereum: "Stockereum",
+  trench: "Trench",
+  flap: "Flap",
+  fourmeme: "Four.meme",
+  pump: "Pump",
+  pumpfun: "Pump.fun",
+  clanker: "Clanker",
+  virtuals: "Virtuals",
+  ethervista: "EtherVista",
+  uniswap_v2: "Uniswap V2",
+  pool_uniswap_v2: "Uniswap V2",
+  uniswap_v3: "Uniswap V3",
+  pool_uniswap_v3: "Uniswap V3",
+  uniswap_v4: "Uniswap V4",
+  pool_uniswap_v4: "Uniswap V4",
+};
+
+const PRIVILEGES = {
+  blacklist: "Owner can blacklist holders",
+  anti_whale: "Buys can be size-limited",
+  take_back_ownership: "Owner can reclaim ownership",
+  proxy_calls: "The contract can make proxy calls",
+  whitelist: "A whitelist can block wallets",
+};
+
+function venueName(value) {
+  const key = String(value || "").toLowerCase();
+  if (!key) return "";
+  if (LAUNCHPADS[key]) return LAUNCHPADS[key];
+  return key.replace(/[_-]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function gmgnStage(row) {
+  const platform = row.platform || row.launchpad || "";
+  const progress = Number(row.progress) || 0;
+  const migrated = Number(row.migrated) || 0;
+  const status = Number(row.status);
+  if (migrated > 0 || status === 1 || status === 2) return "migrated";
+  if (!platform) return "";
+  if (progress >= 0.08) return "bonding";
+  return "new";
+}
+
+function gmgnLaunchpad(row) {
+  const names = [];
+  const platform = venueName(row.platform || row.launchpad);
+  const exchange = venueName(row.exchange);
+  if (platform) names.push(platform);
+  if (exchange && exchange !== platform) names.push(exchange);
+  return names.join(" · ");
+}
+
+function gmgnSafety(security) {
+  const open = Number(security?.open_source);
+  const honeypot = security?.honeypot == null ? null : Number(security.honeypot);
+  const renounced = security?.renounced == null ? null : Number(security.renounced);
+  const tax = Math.max(Number(security?.high_tax) || 0, Number(security?.buy_tax) || 0, Number(security?.sell_tax) || 0);
+  const privileges = Array.isArray(security?.privileges) ? security.privileges.map((item) => String(item)) : [];
+  const highs = (Array.isArray(security?.vulnerabilities) ? security.vulnerabilities : []).filter(
+    (item) => String(item?.level || "").toUpperCase() === "HIGH" && !item?.mitigated,
+  );
+  const reasons = [];
+  if (honeypot === 1) reasons.push("Honeypot: sells can be blocked");
+  if (tax >= 0.1) reasons.push(`Tax reaches ${Math.round(tax * 100)}%`);
+  for (const privilege of privileges) {
+    if (PRIVILEGES[privilege]) reasons.push(PRIVILEGES[privilege]);
+  }
+  for (const item of highs) {
+    const title = String(item.title || "Risk");
+    const detail = String(item.description || "").trim();
+    reasons.push(detail ? `${title}: ${detail}` : title);
+  }
+  if (reasons.length || security?.is_show_alert) {
+    const text = reasons.join("; ") || String(security?.audit || "GMGN flagged this contract");
+    return { safety: "unsafe", reason: text.slice(0, 240) };
+  }
+  if (open === 1 && honeypot === 0 && renounced === 1) {
+    const audit = String(security?.audit || "").trim();
+    return { safety: "safe", reason: (audit || "Open source, ownership renounced, and sells are allowed.").slice(0, 240) };
+  }
+  const unknown = [];
+  if (open !== 1) unknown.push("Source is not verified");
+  if (honeypot == null || honeypot === -1) unknown.push("Honeypot check has no result");
+  if (renounced === 0) unknown.push("Ownership is not renounced");
+  else if (renounced !== 1) unknown.push("Ownership check has no result");
+  return { safety: "unknown", reason: (unknown.join("; ") || "GMGN has not finished this contract check.").slice(0, 240) };
+}
+
+async function fetchGmgn(addresses) {
+  return enqueue(() => readGmgn(addresses));
+}
+
+async function readGmgn(addresses) {
+  const ws = await ensureSocket();
+  const message = await send(ws, "Runtime.evaluate", {
+    expression: `(async () => {
+      const addresses = ${JSON.stringify(addresses)};
+      const infoResponse = await fetch("/mrwapi/v1/multi_token_info", {
+        method: "POST",
+        credentials: "include",
+        headers: { accept: "application/json", "content-type": "application/json" },
+        body: JSON.stringify({ chain: "eth", addresses })
+      });
+      if (!infoResponse.ok) return { status: infoResponse.status, head: (await infoResponse.text()).slice(0, 140) };
+      const infoJson = await infoResponse.json();
+      const infoRows = new Map((Array.isArray(infoJson.data) ? infoJson.data : []).map((row) => [String(row.address || "").toLowerCase(), row]));
+      const rows = [];
+      for (const address of addresses) {
+        const info = infoRows.get(address) || {};
+        let security = {};
+        let exchange = "";
+        try {
+          const securityResponse = await fetch("/api/v1/token_security_evm/eth/" + address, { credentials: "include", headers: { accept: "application/json" } });
+          const securityJson = await securityResponse.json();
+          const data = securityJson.data || {};
+          security = {
+            open_source: data.open_source,
+            honeypot: data.honeypot,
+            renounced: data.renounced,
+            buy_tax: data.buy_tax,
+            sell_tax: data.sell_tax,
+            high_tax: data.high_tax,
+            is_show_alert: data.is_show_alert,
+            privileges: data.privileges || [],
+            audit: data.audit && data.audit.description || "",
+            vulnerabilities: (data.audit && data.audit.vulnerabilities || []).slice(0, 6).map((item) => ({
+              title: String(item.title || "").slice(0, 80),
+              description: String(item.description || "").slice(0, 180),
+              level: item.level,
+              mitigated: item.mitigated
+            }))
+          };
+        } catch {}
+        try {
+          const poolResponse = await fetch("/api/v1/token_pool_info_evm/eth/" + address, { credentials: "include", headers: { accept: "application/json" } });
+          const poolJson = await poolResponse.json();
+          exchange = poolJson.data && poolJson.data.exchange || "";
+        } catch {}
+        rows.push({
+          address,
+          launchpad: info.launchpad || "",
+          platform: info.launchpad_platform || "",
+          progress: Number(info.launchpad_progress) || 0,
+          status: Number(info.launchpad_status) || 0,
+          migrated: Number(info.migrated_timestamp) || 0,
+          exchange,
+          security
+        });
+      }
+      return { status: 200, rows };
+    })()`,
+    awaitPromise: true,
+    returnByValue: true,
+  }, 25000);
+  const value = message.result?.result?.value;
+  if (!value || value.status !== 200) throw new Error(value?.head || "GMGN token check did not respond");
+  return value.rows;
+}
+
+export function startGmgnWatch() {
+  if (gmgnStarted) return;
+  gmgnStarted = true;
+  const loop = async () => {
+    console.log("GMGN stage, launchpad, and contract checks are filling the token table");
+    while (true) {
+      try {
+        const addresses = listTokensForGmgn(4).map((address) => String(address || "").toLowerCase()).filter((address) => /^0x[a-f0-9]{40}$/.test(address));
+        if (!addresses.length) {
+          await sleep(15000);
+          continue;
+        }
+        const rows = await fetchGmgn(addresses);
+        const found = new Set();
+        for (const row of rows) {
+          const address = String(row.address || "").toLowerCase();
+          if (!/^0x[a-f0-9]{40}$/.test(address)) continue;
+          found.add(address);
+          const safety = gmgnSafety(row.security);
+          saveTokenGmgn(address, {
+            stage: gmgnStage(row),
+            launchpad: gmgnLaunchpad(row),
+            progress: row.progress,
+            safety: safety.safety,
+            reason: safety.reason,
+          });
+        }
+        for (const address of addresses) {
+          if (!found.has(address)) saveTokenGmgn(address, {});
+        }
+      } catch (error) {
+        console.error("gmgn", error.message);
+        if (pageSocket) {
+          pageSocket.close();
+          pageSocket = null;
+        }
+        await sleep(8000);
+        continue;
+      }
+      await sleep(2500);
+    }
+  };
+  loop();
+}
+
 export function startAthWatch() {
   if (started) return;
   started = true;
   const loop = async () => {
     console.log("GMGN all-time-high market caps are filling the token table");
     while (true) {
-      const addresses = listTokensForAth(10).filter((address) => /^0x[a-f0-9]{40}$/.test(address));
-      if (!addresses.length) {
-        await sleep(15000);
-        continue;
-      }
       try {
+        const addresses = listTokensForAth(10).filter((address) => /^0x[a-f0-9]{40}$/.test(address));
+        if (!addresses.length) {
+          await sleep(15000);
+          continue;
+        }
         const rows = await fetchAth(addresses);
         const found = new Set(rows.map((row) => row.address));
         for (const row of rows) saveTokenAth(row.address, row.ath);

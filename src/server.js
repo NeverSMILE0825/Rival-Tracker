@@ -27,7 +27,7 @@ import {
 import { refreshMarkets, startLiveMarkets } from "./market.js";
 import { startBuyerWatch } from "./buyers.js";
 import { startFastWatch } from "./fast.js";
-import { startAthWatch } from "./gmgn.js";
+import { startAthWatch, startGmgnWatch } from "./gmgn.js";
 import { startPaidWatch } from "./paid.js";
 import { startProfitWatch } from "./profit.js";
 import { autoScanTick, cachedScanRange, decorateScan, enqueueScan, getJob, refreshOne, startLiveTail, stopScan, warmScanRange } from "./scanner.js";
@@ -564,6 +564,7 @@ app.listen(port, "127.0.0.1", () => {
   startPaidWatch();
   startFastWatch();
   startAthWatch();
+  startGmgnWatch();
   startBuyerWatch();
   startProfitWatch();
   startTrendWatch();

@@ -660,6 +660,18 @@ if (!tokenColumns.some((column) => column.name === "ath_checked_at")) {
   db.exec("ALTER TABLE tokens ADD COLUMN ath_checked_at INTEGER");
 }
 for (const [name, definition] of [
+  ["gmgn_stage", "TEXT"],
+  ["gmgn_launchpad", "TEXT"],
+  ["gmgn_progress", "REAL"],
+  ["gmgn_safety", "TEXT"],
+  ["gmgn_reason", "TEXT"],
+  ["gmgn_checked_at", "INTEGER"],
+]) {
+  if (!tokenColumns.some((column) => column.name === name)) {
+    db.exec(`ALTER TABLE tokens ADD COLUMN ${name} ${definition}`);
+  }
+}
+for (const [name, definition] of [
   ["profit_wei", "TEXT"],
   ["profit_buys", "INTEGER"],
   ["profit_sells", "INTEGER"],
@@ -1299,6 +1311,39 @@ export function saveTokenProfit(token, fields) {
      SET profit_wei = ?, profit_buys = ?, profit_sells = ?, profit_block = ?, profit_checked_at = ?
      WHERE address = ?`,
   ).run(fields.wei, fields.buys, fields.sells, fields.block, fields.checkedAt, token);
+}
+
+export function listTokensForGmgn(limit = 4) {
+  const now = nowSec();
+  return db
+    .prepare(
+      `SELECT address FROM tokens
+       WHERE gmgn_checked_at IS NULL
+          OR (COALESCE(created_at, 0) >= ? AND gmgn_checked_at < ?)
+          OR gmgn_checked_at < ?
+       ORDER BY CASE WHEN gmgn_checked_at IS NULL THEN 0 ELSE 1 END,
+                COALESCE(created_at, 0) DESC
+       LIMIT ?`,
+    )
+    .all(now - 12 * 3600, now - 3 * 60, now - 6 * 3600, limit)
+    .map((row) => row.address);
+}
+
+export function saveTokenGmgn(address, fields) {
+  const progress = Number(fields.progress);
+  db.prepare(
+    `UPDATE tokens
+     SET gmgn_stage = ?, gmgn_launchpad = ?, gmgn_progress = ?, gmgn_safety = ?, gmgn_reason = ?, gmgn_checked_at = ?
+     WHERE address = ?`,
+  ).run(
+    fields.stage || "",
+    fields.launchpad || "",
+    Number.isFinite(progress) && progress > 0 ? progress : null,
+    fields.safety || "",
+    fields.reason || "",
+    nowSec(),
+    String(address || "").toLowerCase(),
+  );
 }
 
 export function saveTokenAth(address, ath) {

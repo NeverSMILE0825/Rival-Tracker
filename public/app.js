@@ -740,6 +740,7 @@ function viewTokens() {
         { label: "Total tx", key: "txTotal", type: "number", align: "right" },
         { label: "24h tx", key: "tx24h", type: "number", align: "right" },
         { label: "Paid Status", key: "paid", type: "number" },
+        { label: "GMGN", key: "gmgn", type: "text" },
       ],
       displayTokenRows(),
       tokenRow,
@@ -908,7 +909,30 @@ function tokenRow(token) {
     <td class="num">${esc(formatCount(token.txTotal))}</td>
     <td class="num">${esc(formatCount(token.tx24h))}</td>
     <td class="paid-cell">${paidCell(token.payments, true)}</td>
+    <td class="gmgn-cell">${gmgnCell(token)}</td>
   </tr>`;
+}
+
+function gmgnStageLabel(stage, progress) {
+  const names = { new: "New", bonding: "Almost bonded", migrated: "Migrated" };
+  const label = names[stage] || "";
+  if (!label) return "";
+  const percent = Number(progress);
+  const shown = Math.round(percent * 100);
+  if (stage !== "migrated" && shown > 0 && shown < 100) return `${label} ${shown}%`;
+  return label;
+}
+
+function gmgnCell(token) {
+  if (!token.gmgnChecked) return `<span class="muted">…</span>`;
+  const stage = gmgnStageLabel(token.gmgnStage, token.gmgnProgress);
+  const safety = { safe: "Safe", unknown: "Unknown", unsafe: "Unsafe" }[token.gmgnSafety] || "";
+  if (!stage && !token.gmgnLaunchpad && !safety) return `<span class="muted">—</span>`;
+  return `<span class="gmgn-line" title="${esc(token.gmgnReason || "")}">
+    ${stage ? `<span class="pill gmgn-${esc(token.gmgnStage)}">${esc(stage)}</span>` : ""}
+    ${token.gmgnLaunchpad ? `<span class="gmgn-pad">${esc(token.gmgnLaunchpad)}</span>` : ""}
+    ${safety ? `<span class="pill gmgn-${esc(token.gmgnSafety)}">${esc(safety)}</span>` : ""}
+  </span>`;
 }
 
 function fallbackPair(token) {
@@ -956,6 +980,12 @@ function displayTokenRows() {
         txTotal: pairTxTotal(pair, token),
         isMain: Number(pair.is_main) === 1,
         payments: token.payments || [],
+        gmgnStage: token.gmgn_stage || "",
+        gmgnLaunchpad: token.gmgn_launchpad || "",
+        gmgnProgress: numberOrNull(token.gmgn_progress),
+        gmgnSafety: token.gmgn_safety || "",
+        gmgnReason: token.gmgn_reason || "",
+        gmgnChecked: Boolean(token.gmgn_checked_at),
         paid: (token.payments || []).reduce((latest, payment) => Math.max(latest, Number(payment.paid_at) || 0), 0) || null,
         pairAddress: pair.pair_address || token.pair_address || "",
         dextools_url: dextoolsHref({
@@ -1024,6 +1054,7 @@ function sortValue(row, key) {
   if (key === "txTotal") return row.txTotal;
   if (key === "tx24h") return row.tx24h;
   if (key === "paid") return row.paid;
+  if (key === "gmgn") return [row.gmgnStage, row.gmgnLaunchpad, row.gmgnSafety].filter(Boolean).join(" ");
   return "";
 }
 
@@ -4346,6 +4377,8 @@ function paintDrawer() {
         <button class="action" data-act="real-buyers" data-address="${esc(token.address)}">Show Real Buyers</button>
         <button class="action" data-act="buyer-chart" data-address="${esc(token.address)}">Show Buyer Chart</button>
       </div>
+      <div class="section-label">GMGN</div>
+      ${gmgnDrawer(token)}
       <div class="section-label">Story</div>
       ${tokenStory(token)}
       <div class="section-label">Paid</div>
@@ -4361,6 +4394,18 @@ function paintDrawer() {
       </div>
     </aside></div>`;
   }
+}
+
+function gmgnDrawer(token) {
+  if (!token.gmgn_checked_at) return `<p class="muted">GMGN is still reading this token.</p>`;
+  const stage = gmgnStageLabel(token.gmgn_stage, token.gmgn_progress);
+  const safety = { safe: "Safe", unknown: "Unknown", unsafe: "Unsafe" }[token.gmgn_safety] || "—";
+  return `<div class="kv">
+    <span>Stage</span><div>${stage ? `<span class="pill gmgn-${esc(token.gmgn_stage)}">${esc(stage)}</span>` : "—"}</div>
+    <span>Launchpad</span><div>${esc(token.gmgn_launchpad || "—")}</div>
+    <span>Contract</span><div>${safety === "—" ? "—" : `<span class="pill gmgn-${esc(token.gmgn_safety)}">${esc(safety)}</span>`}</div>
+    <span>Why</span><div>${esc(token.gmgn_reason || "—")}</div>
+  </div>`;
 }
 
 function tokensForDeployer(address) {
