@@ -183,6 +183,19 @@ function solLinks(mint) {
   };
 }
 
+function exactSol(lamports) {
+  let value = 0n;
+  try {
+    value = BigInt(lamports || "0");
+  } catch {
+    return "";
+  }
+  if (value < 0n) return "";
+  const whole = value / 1000000000n;
+  const frac = (value % 1000000000n).toString().padStart(9, "0").replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : String(whole);
+}
+
 export async function notifySolLaunch(token) {
   const settings = getSettings();
   if (settings.telegramAlerts !== "1") return false;
@@ -198,6 +211,7 @@ export async function notifySolLaunch(token) {
     emoji: "🚀",
     title: "NEW LAUNCH",
     note: "Solana",
+    sol: token.launch_lamports ? `${exactSol(token.launch_lamports)} at launch` : "",
     symbol: token.symbol,
     name: token.name,
     market: {
@@ -207,6 +221,43 @@ export async function notifySolLaunch(token) {
     },
     age: ageLabel(launchedAt),
     eventAt: launchedAt,
+    detectedAt,
+    rival: token.rival,
+    address: token.address,
+    links,
+  });
+  await sendTelegram(text, {
+    photo: token.image_url || "",
+    buttons: linkButtons(links),
+  });
+  return true;
+}
+
+export async function notifySolRug(token) {
+  const settings = getSettings();
+  if (settings.telegramAlerts !== "1") return false;
+  const since = Number(settings.telegramSince) || 0;
+  const ruggedAt = Number(token.rug_at) || 0;
+  if (!since || ruggedAt + CLOCK_SKEW_SEC < since) return false;
+  const detectedAt = Number(token.detected_at) || nowSec();
+  if (!ruggedAt || detectedAt - ruggedAt > 15 * 60) return false;
+  const links = solLinks(token.address);
+  if (token.website) links.website = token.website;
+  if (token.twitter) links.twitter = token.twitter;
+  const text = caption({
+    emoji: "🔻",
+    title: "RUGGED",
+    note: "Solana",
+    sol: token.rug_lamports ? `${exactSol(token.rug_lamports)} after rug` : "",
+    symbol: token.symbol,
+    name: token.name,
+    market: {
+      marketCap: token.market_cap,
+      liquidityUsd: token.liquidity_usd,
+      priceChange24h: token.price_change_24h,
+    },
+    age: ageLabel(ruggedAt),
+    eventAt: ruggedAt,
     detectedAt,
     rival: token.rival,
     address: token.address,
@@ -1061,6 +1112,7 @@ function caption(info) {
     `${info.emoji} <b>${esc(info.title)}</b>${info.detail ? ` · ${esc(info.detail)}` : ""}`,
     `$${bold(symbol)}${name ? ` — ${esc(name)}` : ""}`,
     info.note ? esc(info.note) : "",
+    info.sol ? `◎ ${esc(info.sol)} SOL` : "",
     `💰 MC ${cap} · 💧 Liq ${liq}${info.age ? ` · 🕐 ${esc(info.age)}` : ""}`,
     [move ? `📈 24h ${move}` : "", rank].filter(Boolean).join(" · "),
     clock ? `🕐 Event ${esc(clock)}` : "",

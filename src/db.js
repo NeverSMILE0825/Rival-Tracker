@@ -1142,7 +1142,14 @@ db.exec(`
     website TEXT NOT NULL DEFAULT '',
     twitter TEXT NOT NULL DEFAULT '',
     market_at INTEGER,
-    launch_alerted INTEGER NOT NULL DEFAULT 0
+    launch_alerted INTEGER NOT NULL DEFAULT 0,
+    launch_lamports TEXT NOT NULL DEFAULT '',
+    rug_lamports TEXT NOT NULL DEFAULT '',
+    last_sell_lamports TEXT NOT NULL DEFAULT '',
+    rug_tx TEXT NOT NULL DEFAULT '',
+    rug_at INTEGER,
+    rug_alerted INTEGER NOT NULL DEFAULT 0,
+    peak_liquidity_usd REAL NOT NULL DEFAULT 0
   );
 
   CREATE TABLE IF NOT EXISTS sol_paid (
@@ -1161,6 +1168,22 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_sol_paid_token ON sol_paid(token_address);
   CREATE INDEX IF NOT EXISTS idx_sol_paid_alerted ON sol_paid(alerted);
 `);
+
+for (const column of [
+  "launch_lamports TEXT NOT NULL DEFAULT ''",
+  "rug_lamports TEXT NOT NULL DEFAULT ''",
+  "last_sell_lamports TEXT NOT NULL DEFAULT ''",
+  "rug_tx TEXT NOT NULL DEFAULT ''",
+  "rug_at INTEGER",
+  "rug_alerted INTEGER NOT NULL DEFAULT 0",
+  "peak_liquidity_usd REAL NOT NULL DEFAULT 0",
+]) {
+  try {
+    db.exec(`ALTER TABLE sol_tokens ADD COLUMN ${column}`);
+  } catch {
+    // The column is already there.
+  }
+}
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS token_gmgn_activity (
@@ -2519,12 +2542,18 @@ export function saveSolToken(fields) {
 }
 
 export function updateSolMarket(address, fields) {
+  const current = db.prepare("SELECT status, peak_liquidity_usd, rug_lamports, last_sell_lamports FROM sol_tokens WHERE address = ?").get(address);
+  if (!current) return { becameRugged: false };
   const liquidity = Number(fields.liquidityUsd);
   const floor = Number(fields.floor) > 0 ? Number(fields.floor) : 1500;
+  const seenLiquidity = Number.isFinite(liquidity) ? liquidity : 0;
+  const peak = Math.max(Number(current.peak_liquidity_usd) || 0, seenLiquidity);
   let status = "unlisted";
   if (Number.isFinite(liquidity) && liquidity >= floor) status = "live";
+  else if (peak >= floor && (!Number.isFinite(liquidity) || liquidity < floor * 0.25)) status = "rugged";
   else if (Number.isFinite(liquidity) && liquidity > 0) status = "thin";
   else if (fields.pairAddress) status = "thin";
+  const becameRugged = status === "rugged" && current.status !== "rugged";
   db.prepare(
     `UPDATE sol_tokens
      SET name = CASE WHEN ? != '' THEN ? ELSE name END,
@@ -2538,10 +2567,23 @@ export function updateSolMarket(address, fields) {
          price_change_24h = ?,
          txns_24h = ?,
          status = ?,
+         peak_liquidity_usd = ?,
          image_url = CASE WHEN ? != '' THEN ? ELSE image_url END,
          website = CASE WHEN ? != '' THEN ? ELSE website END,
          twitter = CASE WHEN ? != '' THEN ? ELSE twitter END,
-         market_at = ?
+         market_at = ?,
+         rug_lamports = CASE
+           WHEN rug_lamports = '' AND ? = 1 AND last_sell_lamports != '' THEN last_sell_lamports
+           ELSE rug_lamports
+         END,
+         rug_at = CASE
+           WHEN rug_at IS NULL AND ? = 1 AND last_sell_lamports != '' THEN ?
+           ELSE rug_at
+         END,
+         rug_alerted = CASE
+           WHEN rug_lamports = '' AND ? = 1 AND last_sell_lamports != '' THEN 1
+           ELSE rug_alerted
+         END
      WHERE address = ?`,
   ).run(
     fields.name || "",
@@ -2557,6 +2599,7 @@ export function updateSolMarket(address, fields) {
     Number.isFinite(Number(fields.priceChange24h)) ? Number(fields.priceChange24h) : null,
     Number.isFinite(Number(fields.txns24h)) ? Number(fields.txns24h) : null,
     status,
+    peak,
     fields.imageUrl || "",
     fields.imageUrl || "",
     fields.website || "",
@@ -2564,8 +2607,66 @@ export function updateSolMarket(address, fields) {
     fields.twitter || "",
     fields.twitter || "",
     nowSec(),
+    becameRugged ? 1 : 0,
+    becameRugged ? 1 : 0,
+    nowSec(),
+    becameRugged ? 1 : 0,
     address,
   );
+  return { becameRugged: becameRugged && !current.rug_lamports && Boolean(current.last_sell_lamports) };
+}
+
+export function saveSolLaunchBalance(address, lamports, tx) {
+  const amount = String(lamports || "");
+  if (!amount) return false;
+  const result = db
+    .prepare(
+      `UPDATE sol_tokens
+       SET launch_lamports = ?, created_tx = ?
+       WHERE address = ? AND launch_lamports = ''`,
+    )
+    .run(amount, tx || "", address);
+  return Number(result.changes) > 0;
+}
+
+export function saveSolSellBalance(address, lamports) {
+  const amount = String(lamports || "");
+  if (!amount) return;
+  db.prepare("UPDATE sol_tokens SET last_sell_lamports = ? WHERE address = ?").run(amount, address);
+}
+
+export function saveSolRugBalance(address, lamports, tx, at, alerted) {
+  const amount = String(lamports || "");
+  if (!amount) return false;
+  const result = db
+    .prepare(
+      `UPDATE sol_tokens
+       SET rug_lamports = ?, rug_tx = ?, rug_at = ?, rug_alerted = ?
+       WHERE address = ? AND rug_lamports = ''`,
+    )
+    .run(amount, tx || "", Number(at) || nowSec(), alerted ? 1 : 0, address);
+  return Number(result.changes) > 0;
+}
+
+export function markSolRugAlerted(address) {
+  db.prepare("UPDATE sol_tokens SET rug_alerted = 1 WHERE address = ?").run(address);
+}
+
+export function markSolRugSearched(address) {
+  db.prepare("UPDATE sol_tokens SET rug_tx = 'none' WHERE address = ? AND rug_lamports = '' AND rug_tx = ''").run(address);
+}
+
+export function listSolBalanceTargets() {
+  return db
+    .prepare(
+      `SELECT t.address, t.dev, t.created_at, t.launch_lamports, t.rug_lamports, t.rug_tx, t.rug_alerted, t.rug_at,
+              t.symbol, t.name, t.market_cap, t.liquidity_usd, t.price_change_24h, t.image_url,
+              t.website, t.twitter, r.label AS rival
+       FROM sol_tokens t
+       JOIN sol_rivals r ON r.id = t.rival_id
+       ORDER BY COALESCE(t.created_at, 0) DESC`,
+    )
+    .all();
 }
 
 export function markSolLaunchAlerted(address) {

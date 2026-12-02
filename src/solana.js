@@ -3,6 +3,7 @@ import {
   ensureSolRival,
   getSettings,
   listRecentSolMints,
+  listSolBalanceTargets,
   listSolRivals,
   listSolTokenMints,
   listUnalertedSolLaunches,
@@ -10,15 +11,20 @@ import {
   markSolBackfill,
   markSolLaunchAlerted,
   markSolPaidAlerted,
+  markSolRugAlerted,
+  markSolRugSearched,
   markSolSeen,
+  saveSolLaunchBalance,
   saveSolPaid,
+  saveSolRugBalance,
+  saveSolSellBalance,
   saveSolToken,
   setSolCursor,
   solPaidBaseline,
   solSnapshot,
   updateSolMarket,
 } from "./db.js";
-import { notifySolLaunch, notifySolPaid } from "./telegram.js";
+import { notifySolLaunch, notifySolPaid, notifySolRug } from "./telegram.js";
 import { nowSec, sleep } from "./util.js";
 
 const RPCS = ["https://solana-rpc.publicnode.com", "https://api.mainnet-beta.solana.com"];
@@ -47,8 +53,11 @@ let gmgnChain = Promise.resolve();
 const notOurs = new Map();
 const pending = new Set();
 const txMisses = new Map();
+const launchMissed = new Set();
 let rpcCursor = 0;
 let paidCursor = 0;
+let balanceCursor = 0;
+let rugCursor = 0;
 
 function seedRivals() {
   for (const rival of SEEDS) ensureSolRival(rival);
@@ -208,7 +217,61 @@ function rivalByDev(rivals, creator) {
   return rivals.find((rival) => rival.enabled && rival.address === creator) || null;
 }
 
-async function acceptCreators(rows, rivals, createdTx = "") {
+function accountKeys(tx) {
+  return (tx?.transaction?.message?.accountKeys || []).map((key) => (typeof key === "string" ? key : key.pubkey));
+}
+
+function postLamports(tx, owner) {
+  const index = accountKeys(tx).indexOf(owner);
+  if (index < 0) return "";
+  const value = tx?.meta?.postBalances?.[index];
+  return Number.isInteger(value) && value >= 0 ? String(value) : "";
+}
+
+function ownedRaw(rows, mint, owner) {
+  let total = 0n;
+  let seen = false;
+  for (const row of rows || []) {
+    if (row.mint !== mint || row.owner !== owner) continue;
+    seen = true;
+    try {
+      total += BigInt(row.uiTokenAmount?.amount || "0");
+    } catch {
+      // A missing raw amount is not a balance.
+    }
+  }
+  return seen ? total : null;
+}
+
+function createsMint(tx, mint) {
+  const logs = tx?.meta?.logMessages || [];
+  if (!logs.some((line) => /Instruction: Create(?:V2)?\b/.test(line))) return false;
+  return mintsOf(tx).includes(mint);
+}
+
+function applyTxBalances(tx, dev, signature, blockTime) {
+  const sol = postLamports(tx, dev);
+  if (!sol) return;
+  const tracked = listSolBalanceTargets().filter((token) => token.dev === dev);
+  for (const token of tracked) {
+    if (createsMint(tx, token.address)) saveSolLaunchBalance(token.address, sol, signature);
+    const before = ownedRaw(tx.meta?.preTokenBalances, token.address, dev);
+    if (before == null) continue;
+    const after = ownedRaw(tx.meta?.postTokenBalances, token.address, dev) ?? 0n;
+    if (after >= before) continue;
+    saveSolSellBalance(token.address, sol);
+    if (after === 0n) {
+      const fresh = blockTime > 0 && nowSec() - blockTime <= 15 * 60;
+      saveSolRugBalance(token.address, sol, signature, blockTime, fresh ? 0 : 1);
+    }
+  }
+}
+
+async function readTx(signature) {
+  return rpc("getTransaction", [signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "confirmed" }]);
+}
+
+async function acceptCreators(rows, rivals, tx = null, signature = "", blockTime = 0) {
   const known = new Set(listSolTokenMints());
   for (const row of rows) {
     const rival = rivalByDev(rivals, row.creator);
@@ -224,8 +287,9 @@ async function acceptCreators(rows, rivals, createdTx = "") {
       name: row.name,
       symbol: row.symbol,
       createdAt: row.createdAt,
-      createdTx,
+      createdTx: createsMint(tx, row.address) ? signature : "",
     });
+    if (tx) applyTxBalances(tx, row.creator, signature, blockTime);
     if (saved.inserted || !saved.token.launch_alerted) {
       await fillMarket(saved.token.address);
       await publishLaunch(saved.token.address, rival);
@@ -308,7 +372,7 @@ async function backfill(rival) {
       try {
         const tx = await rpc("getTransaction", [
           row.signature,
-          { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" },
+          { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "confirmed" },
         ]);
         for (const mint of mintsOf(tx)) mints.add(mint);
       } catch {
@@ -371,7 +435,7 @@ async function watchWallet(rival) {
     }
     let tx = null;
     try {
-      tx = await rpc("getTransaction", [row.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" }]);
+      tx = await rpc("getTransaction", [row.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "confirmed" }]);
     } catch (error) {
       const misses = (txMisses.get(row.signature) || 0) + 1;
       txMisses.set(row.signature, misses);
@@ -395,7 +459,8 @@ async function watchWallet(rival) {
       console.error("solana dev", error.message);
       return [];
     });
-    await acceptCreators(rows, rivals, row.signature);
+    await acceptCreators(rows, rivals, tx, row.signature, row.blockTime || 0);
+    applyTxBalances(tx, rival.address, row.signature, row.blockTime || 0);
     setSolCursor(rival.id, row.signature);
   }
 }
@@ -517,6 +582,89 @@ async function paidFeeds(baseline) {
   for (const address of hits) await syncOrders(address, baseline);
 }
 
+async function fillMissingLaunch() {
+  const pending = listSolBalanceTargets().filter((token) => !token.launch_lamports && token.created_at && token.dev && !launchMissed.has(token.address));
+  if (!pending.length) return;
+  const token = pending[balanceCursor % pending.length];
+  balanceCursor += 1;
+  let before = "";
+  for (let page = 0; page < 40; page += 1) {
+    const signatures = await rpc("getSignaturesForAddress", [
+      token.dev,
+      { limit: 1000, before: before || undefined, commitment: "confirmed" },
+    ]);
+    if (!Array.isArray(signatures) || !signatures.length) {
+      launchMissed.add(token.address);
+      return;
+    }
+    const near = signatures.filter((row) => !row.err && Math.abs((row.blockTime || 0) - token.created_at) <= 8);
+    for (const row of near) {
+      const tx = await readTx(row.signature).catch(() => null);
+      if (!tx || !createsMint(tx, token.address)) continue;
+      const sol = postLamports(tx, token.dev);
+      if (sol) saveSolLaunchBalance(token.address, sol, row.signature);
+      return;
+    }
+    const oldest = signatures[signatures.length - 1];
+    if ((oldest.blockTime || 0) < token.created_at - 30) {
+      launchMissed.add(token.address);
+      return;
+    }
+    before = oldest.signature;
+  }
+}
+
+async function fillMissingRug() {
+  const open = listSolBalanceTargets().filter((token) => !token.rug_lamports && !token.rug_tx && token.dev);
+  if (!open.length) return;
+  const token = open[rugCursor % open.length];
+  rugCursor += 1;
+  let cursor = "";
+  for (let page = 0; page < 6; page += 1) {
+    const pageUrl = `/vas/api/v1/wallet_activity/sol?wallet=${token.dev}&token=${token.address}&limit=50&type=sell${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
+    const sells = await gmgnEvaluate(`(async () => {
+      const response = await fetch(${JSON.stringify(pageUrl)}, {
+        credentials: "include",
+        headers: { accept: "application/json" }
+      });
+      if (!response.ok) return null;
+      const json = await response.json();
+      const data = json.data || {};
+      const rows = data.activities || [];
+      const close = rows.find((row) => row && Number(row.is_open_or_close) === 1 && row.tx_hash);
+      return { next: data.next || "", sig: close ? String(close.tx_hash) : "", ts: close ? Number(close.timestamp) || 0 : 0 };
+    })()`).catch(() => null);
+    if (!sells) return;
+    if (sells.sig) {
+      const tx = await readTx(sells.sig).catch(() => null);
+      if (!tx) return;
+      applyTxBalances(tx, token.dev, sells.sig, unixTime(sells.ts));
+      if (listSolBalanceTargets().some((row) => row.address === token.address && row.rug_lamports)) return;
+    }
+    if (!sells.next || sells.next === cursor) break;
+    cursor = sells.next;
+  }
+  markSolRugSearched(token.address);
+}
+
+
+async function deliverRugs() {
+  for (const token of listSolBalanceTargets()) {
+    if (!token.rug_lamports || Number(token.rug_alerted)) continue;
+    const at = Number(token.rug_at) || 0;
+    if (!at || nowSec() - at > 15 * 60) {
+      markSolRugAlerted(token.address);
+      continue;
+    }
+    try {
+      const sent = await notifySolRug({ ...token, detected_at: nowSec() });
+      if (sent) markSolRugAlerted(token.address);
+    } catch (error) {
+      console.error("solana rug", error.message);
+    }
+  }
+}
+
 async function runSolWatch() {
   seedRivals();
   const baseline = solPaidBaseline();
@@ -594,6 +742,9 @@ async function runSolWatch() {
       try {
         const mints = listRecentSolMints(nowSec() - 6 * 3600).slice(0, 20);
         for (const mint of mints) await fillMarket(mint);
+        await fillMissingLaunch();
+        await fillMissingRug();
+        await deliverRugs();
       } catch (error) {
         console.error("solana market", error.message);
       }

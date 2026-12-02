@@ -170,6 +170,20 @@ function exactUsd(value) {
   return `$${number.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+function formatSol(lamports) {
+  if (lamports == null || lamports === "") return "";
+  let value = 0n;
+  try {
+    value = BigInt(lamports);
+  } catch {
+    return "";
+  }
+  if (value < 0n) return "";
+  const whole = value / 1000000000n;
+  const frac = (value % 1000000000n).toString().padStart(9, "0").replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : String(whole);
+}
+
 function formatCap(value) {
   const number = Number(value);
   if (!Number.isFinite(number) || number <= 0 || number > 1e12) return "";
@@ -459,7 +473,7 @@ function paintView() {
     state.tokenChain,
     state.solRival || "all",
     (state.data.solana?.rivals || []).map((rival) => `${rival.id}:${rival.label}:${Number(rival.enabled) === 0 ? 0 : 1}:${rival.tokens}:${rival.seen_at || 0}`).join(","),
-    (state.data.solana?.tokens || []).map((token) => `${token.address}:${token.market_cap || 0}:${token.status}:${(token.payments || []).length}`).join(","),
+    (state.data.solana?.tokens || []).map((token) => `${token.address}:${token.market_cap || 0}:${token.status}:${token.launch_lamports || ""}:${token.rug_lamports || ""}:${(token.payments || []).length}`).join(","),
     state.etherscanMode,
     state.etherscanFileName,
     state.scanRangeMode || state.data?.settings?.scanRangeMode || "date",
@@ -855,6 +869,7 @@ function viewSolTokens() {
         ${chip("tokenStatus", "all", "All")}
         ${chip("tokenStatus", "live", `Live ${counts.live}`)}
         ${chip("tokenStatus", "thin", `Thin ${counts.thin}`)}
+        ${chip("tokenStatus", "rugged", `Rugged ${counts.rugged}`)}
         ${chip("tokenStatus", "unlisted", `No pool ${counts.unlisted}`)}
       </div>
       <select class="search" data-act="sol-rival" style="width:180px">${solRivalOptions()}</select>
@@ -863,14 +878,16 @@ function viewSolTokens() {
     </div>
     ${dataTable(
       [
-        { label: "Status", key: "status", type: "text", width: "9%" },
-        { label: "Token", key: "symbol", type: "text", width: "16%" },
-        { label: "Rival", key: "rival", type: "text", width: "10%" },
-        { label: `Launched (${zoneLabel()})`, key: "launched", type: "number", width: "16%" },
-        { label: "Liquidity", key: "liquidity", type: "number", align: "right", width: "12%" },
-        { label: "MCap", key: "mcap", type: "number", align: "right", width: "12%" },
-        { label: "24h", key: "change", type: "number", align: "right", width: "9%" },
-        { label: "Paid", key: "paid", type: "number", width: "8%" },
+        { label: "Status", key: "status", type: "text", width: "7%" },
+        { label: "Token", key: "symbol", type: "text", width: "12%" },
+        { label: "Rival", key: "rival", type: "text", width: "8%" },
+        { label: `Launched (${zoneLabel()})`, key: "launched", type: "number", width: "12%" },
+        { label: "Launch SOL", key: "launchSol", type: "number", align: "right", width: "11%" },
+        { label: "Rug SOL", key: "rugSol", type: "number", align: "right", width: "11%" },
+        { label: "Liquidity", key: "liquidity", type: "number", align: "right", width: "9%" },
+        { label: "MCap", key: "mcap", type: "number", align: "right", width: "9%" },
+        { label: "24h", key: "change", type: "number", align: "right", width: "7%" },
+        { label: "Paid", key: "paid", type: "number", width: "6%" },
         { label: "Links", plain: true, width: "8%" },
       ],
       displaySolRows(),
@@ -881,7 +898,7 @@ function viewSolTokens() {
 }
 
 function solStatusCounts() {
-  const counts = { live: 0, thin: 0, unlisted: 0 };
+  const counts = { live: 0, thin: 0, rugged: 0, unlisted: 0 };
   for (const token of solData().tokens || []) {
     if (counts[token.status] != null) counts[token.status] += 1;
   }
@@ -916,6 +933,10 @@ function displaySolRows() {
       liquidity: numberOrNull(token.liquidity_usd),
       mcap: positiveAmount(token.market_cap),
       change: numberOrNull(token.price_change_24h),
+      launchSol: token.launch_lamports ? Number(token.launch_lamports) : null,
+      rugSol: token.rug_lamports ? Number(token.rug_lamports) : null,
+      launchLamports: token.launch_lamports || "",
+      rugLamports: token.rug_lamports || "",
       paid: (token.payments || []).reduce((latest, payment) => Math.max(latest, Number(payment.paid_at) || 0), 0) || null,
       payments: token.payments || [],
       image: token.image_url || "",
@@ -935,6 +956,8 @@ function solTokenRow(token) {
     <td class="token-cell"><span class="token-name"><b>${esc(token.symbol || "—")}</b> <span class="muted">${esc(token.name)}</span></span></td>
     <td>${esc(token.rival)}</td>
     <td>${esc(formatKst(token.launched, true))}</td>
+    <td class="num" title="${esc(formatSol(token.launchLamports) ? `${formatSol(token.launchLamports)} SOL` : "")}">${esc(formatSol(token.launchLamports) || "—")}</td>
+    <td class="num" title="${esc(formatSol(token.rugLamports) ? `${formatSol(token.rugLamports)} SOL` : "")}">${esc(formatSol(token.rugLamports) || "—")}</td>
     <td class="num">${esc(formatUsd(token.liquidity))}</td>
     <td class="num">${esc(formatCap(token.mcap) || "—")}</td>
     <td class="num">${changeCell(token.change)}</td>
@@ -1286,6 +1309,8 @@ function sortValue(row, key) {
   if (key === "txTotal") return row.txTotal;
   if (key === "tx24h") return row.tx24h;
   if (key === "paid") return row.paid;
+  if (key === "launchSol") return row.launchSol;
+  if (key === "rugSol") return row.rugSol;
   if (key === "gmgn") return [row.gmgnStage, row.gmgnLaunchpad, row.gmgnSafety].filter(Boolean).join(" ");
   return "";
 }
@@ -4914,6 +4939,8 @@ function paintSolDrawer(root) {
       ${metric("Liquidity", formatUsd(token.liquidity_usd))}
       ${metric("24h", formatChange(token.price_change_24h))}
       ${metric("Rival", token.rival || "—")}
+      ${metric("Launch SOL", formatSol(token.launch_lamports) ? `${formatSol(token.launch_lamports)} SOL` : "—")}
+      ${metric("Rug SOL", formatSol(token.rug_lamports) ? `${formatSol(token.rug_lamports)} SOL` : "—")}
     </div>
     <div class="action-row">
       <a class="action" href="${dex}" target="_blank" rel="noreferrer">Dexscreener</a>
