@@ -49,7 +49,8 @@ export async function notifyLaunch(launch) {
     if (!since || launchedAt + CLOCK_SKEW_SEC < since) return;
     const detectedAt = Number(launch.detectedAt) || nowSec();
     if (launchedAt && detectedAt - launchedAt > 15 * 60) return;
-    const market = launch.market || (await within(lookupLaunchMarket(launch.address).catch(() => null), 700));
+    const found = launch.market || (await within(lookupLaunchMarket(launch.address).catch(() => null), 700));
+    const market = await withLiveCap(launch.address, found);
     const links = tokenLinks(launch.address, launch.deployer, market);
     const when = launchedAt || market?.pairCreatedAt || 0;
     const addedAt = await addedAtFor(launch.address);
@@ -120,6 +121,7 @@ export async function notifyPaid(payment) {
     twitter: looked?.twitter || "",
   });
   const kind = paidKind(payment);
+  const live = await withLiveCap(payment.token_address, looked || payment);
   const when = Number(payment.paid_at) || Number(payment.pair_created_at) || Number(payment.created_at) || 0;
   const detectedAt = Number(payment.detected_at) || nowSec();
   const addedAt = await addedAtFor(payment.token_address);
@@ -129,15 +131,14 @@ export async function notifyPaid(payment) {
     detail: payment.detail,
     symbol: payment.symbol,
     name: payment.name,
-    market: looked
-      ? {
-          ...payment,
-          marketCap: looked.marketCap ?? payment.market_cap,
-          liquidityUsd: looked.liquidityUsd ?? payment.liquidity_usd,
-          volume24h: looked.volume24h ?? payment.volume_24h,
-          priceChange24h: looked.priceChange24h ?? payment.price_change_24h,
-        }
-      : payment,
+    market: {
+      ...payment,
+      ...live,
+      marketCap: live.marketCap ?? payment.market_cap,
+      liquidityUsd: live.liquidityUsd ?? payment.liquidity_usd,
+      volume24h: live.volume24h ?? payment.volume_24h,
+      priceChange24h: live.priceChange24h ?? payment.price_change_24h,
+    },
     age: ageLabel(when),
     eventAt: when,
     addedAt,
@@ -153,7 +154,7 @@ export async function notifyPaid(payment) {
       name: payment.name,
       bannerUrl: looked?.imageUrl || payment.banner_url || "",
       logoUrl: looked?.logoUrl || logoUrl(payment.token_address),
-      marketCap: looked?.marketCap ?? payment.market_cap,
+      marketCap: live.marketCap ?? payment.market_cap,
       liquidityUsd: looked?.liquidityUsd ?? payment.liquidity_usd,
       volume24h: looked?.volume24h ?? payment.volume_24h,
       priceChange24h: looked?.priceChange24h ?? payment.price_change_24h,
@@ -183,6 +184,7 @@ export async function notifyGmgn(activity) {
   const anchor = Number(activity.anchor_at) || 0;
   const eventAt = anchor && detectedAt - anchor <= 90 ? anchor : detectedAt;
   const addedAt = await addedAtFor(address);
+  const market = await withLiveCap(address, activity);
   const fundings = listFundingsForDeployer(activity.deployer);
   const links = tokenLinks(address, activity.deployer, {
     pairAddress: activity.pair_address,
@@ -197,7 +199,7 @@ export async function notifyGmgn(activity) {
     note: String(activity.reason || "").trim().slice(0, 180),
     symbol: activity.symbol,
     name: activity.name,
-    market: activity,
+    market,
     age: ageLabel(launched),
     eventAt,
     addedAt,
@@ -212,7 +214,7 @@ export async function notifyGmgn(activity) {
       name: activity.name,
       bannerUrl: activity.banner_url || "",
       logoUrl: activity.logo_url || logoUrl(address),
-      marketCap: activity.market_cap,
+      marketCap: market.marketCap ?? activity.market_cap,
       liquidityUsd: activity.liquidity_usd,
       volume24h: activity.volume_24h,
       priceChange24h: activity.price_change_24h,
@@ -238,6 +240,7 @@ export async function notifyIncome(token, line) {
   const created = incomeCreatedAt(token);
   const incomeAt = nowSec();
   const addedAt = await addedAtFor(address);
+  const liveCap = await withLiveCap(address, token);
   const links = tokenLinks(address, token.deployer, {
     pairAddress: token.pair_address,
     dextoolsUrl: token.dextools_url,
@@ -256,7 +259,7 @@ export async function notifyIncome(token, line) {
     `$${bold(token.symbol || "TOKEN")}${token.name ? ` — ${esc(token.name)}` : ""}`,
     where ? `${statusEmoji(token.status)} ${where}` : "",
     `📈 +${esc(formatEth(token.profit_wei))} ETH · 🛒 ${buys} ${buys === 1 ? "buy" : "buys"} + ${sells} ${sells === 1 ? "sell" : "sells"}`,
-    `💰 MC ${money(token.market_cap)} · 💧 Liq ${money(token.liquidity_usd)}${move ? ` · 📈 24h ${move}` : ""}`,
+    `💰 MC ${exactMoney(liveCap.marketCap ?? token.market_cap)} · 💧 Liq ${money(token.liquidity_usd)}${move ? ` · 📈 24h ${move}` : ""}`,
     created ? `🕐 Created ${eventStamp(created)}` : "",
     addedAt ? `💧 Added ${eventStamp(addedAt)}` : "",
     `💵 Income ${eventStamp(incomeAt)}${gap ? ` · ${gap}` : ""}`,
@@ -270,7 +273,7 @@ export async function notifyIncome(token, line) {
       name: token.name,
       bannerUrl: token.banner_url || "",
       logoUrl: token.logo_url || logoUrl(address),
-      marketCap: token.market_cap,
+      marketCap: liveCap.marketCap ?? token.market_cap,
       liquidityUsd: token.liquidity_usd,
       volume24h: token.volume_24h,
       priceChange24h: token.price_change_24h,
@@ -601,7 +604,7 @@ function buyerMessage(trade, zone) {
     `${side === "BUY" ? "🟢" : "🔴"} <b>${side}</b> · $${bold(symbol)}${name ? ` — ${esc(name)}` : ""}`,
     isAddress(token) ? `📋 CA <code>${esc(token)}</code>` : "",
     buyerChartLine(dextoolsUrl, gmgnUrl),
-    `💰 MCap ${money(trade.marketCap)} · 📦 ${esc(trade.amountLabel || formatSwapAmount(trade.amountWei, trade.amountUsd))}`,
+    `💰 MCap ${exactMoney(trade.marketCap)} · 📦 ${esc(trade.amountLabel || formatSwapAmount(trade.amountWei, trade.amountUsd))}`,
     positionLine(trade.position),
     when ? `🕐 ${esc(formatKst(when, zone))} ${zoneLabel}` : "",
     created ? `🆕 Created ${esc(formatKst(created, zone))} ${zoneLabel}` : "",
@@ -964,7 +967,7 @@ function captionWithinLimit(text) {
 function caption(info) {
   const symbol = info.symbol || "TOKEN";
   const name = String(info.name || "").trim();
-  const cap = money(info.market?.marketCap ?? info.market?.market_cap);
+  const cap = exactMoney(info.market?.marketCap ?? info.market?.market_cap);
   const liq = money(info.market?.liquidityUsd ?? info.market?.liquidity_usd);
   const move = signedChange(info.market?.priceChange24h ?? info.market?.price_change_24h);
   const rank = Number(info.rank) > 0 ? `🔥 #${Number(info.rank)}` : "";
@@ -1126,6 +1129,27 @@ function bold(value) {
   return `<b>${esc(value)}</b>`;
 }
 
+async function withLiveCap(address, market) {
+  const base = market && typeof market === "object" ? { ...market } : {};
+  try {
+    const cap = await within(lookupTradeCap(address), 2500);
+    if (cap > 0) {
+      base.marketCap = cap;
+      base.market_cap = cap;
+    }
+  } catch {
+    /* keep the cap already on the alert */
+  }
+  return base;
+}
+
+function exactMoney(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0 || number > 1e12) return "—";
+  if (number < 0.01) return `$${number.toPrecision(2)}`;
+  return `$${number.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
 function money(value) {
   const number = Number(value);
   if (!Number.isFinite(number) || number <= 0) return "—";
@@ -1237,6 +1261,7 @@ async function refreshAlertBanner(address) {
   const messages = launchAlertMessages(address).filter((row) => row.banner_url !== banner);
   if (!messages.length) return;
   const launchedAt = Number(token.created_at) || 0;
+  const market = await withLiveCap(address, token);
   const rival = listFundingsForDeployer(token.deployer)[0]?.label || "";
   const links = tokenLinks(token.address, token.deployer, token);
   const photoBuffer = await cardImage({
@@ -1244,7 +1269,7 @@ async function refreshAlertBanner(address) {
     name: token.name,
     bannerUrl: banner,
     logoUrl: token.logo_url || logoUrl(token.address),
-    marketCap: token.market_cap,
+    marketCap: market.marketCap ?? token.market_cap,
     liquidityUsd: token.liquidity_usd,
     volume24h: token.volume_24h,
     priceChange24h: token.price_change_24h,
@@ -1261,7 +1286,7 @@ async function refreshAlertBanner(address) {
       title: "NEW LAUNCH",
       symbol: token.symbol,
       name: token.name,
-      market: token,
+      market,
       age: ageLabel(launchedAt),
       eventAt: launchedAt,
       addedAt: Number(token.liquidity_added_at) || 0,

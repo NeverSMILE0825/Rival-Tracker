@@ -840,6 +840,8 @@ for (const [name, definition] of [
     db.exec(`ALTER TABLE tokens ADD COLUMN ${name} ${definition}`);
   }
 }
+db.prepare("UPDATE tokens SET market_cap = NULL WHERE market_cap > 1000000000000").run();
+db.prepare("UPDATE token_pairs SET market_cap = NULL WHERE market_cap > 1000000000000").run();
 const liquidityFloor = Number(db.prepare("SELECT value FROM settings WHERE key = 'rugLiquidityUsd'").get()?.value) || 1500;
 db.prepare(
   `UPDATE tokens SET liquidity_added = 1
@@ -1656,6 +1658,16 @@ export function listPendingGmgnAlerts() {
 
 export function markGmgnAlerted(id) {
   db.prepare("UPDATE token_gmgn_activity SET alerted = 1 WHERE id = ?").run(Number(id) || 0);
+}
+
+export function noteMarketCap(address, cap) {
+  const value = Number(cap);
+  if (!(value > 0) || value > 1e12) return;
+  db.prepare("UPDATE tokens SET market_cap = ?, market_at = ? WHERE address = ?").run(
+    value,
+    nowSec(),
+    String(address || "").toLowerCase(),
+  );
 }
 
 export function saveTokenAth(address, ath) {

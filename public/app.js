@@ -161,7 +161,8 @@ function formatAge(unix) {
 
 function exactUsd(value) {
   const number = Number(value);
-  if (!Number.isFinite(number) || number <= 0) return "";
+  if (!Number.isFinite(number) || number <= 0 || number > 1e12) return "";
+  if (number < 0.01) return `$${number.toPrecision(2)}`;
   return `$${number.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
@@ -568,7 +569,7 @@ function featureCard(token, desk, paid, gap) {
         <span class="feature-caption">
           <b>$${esc(symbol)}</b>
           <span>${esc(token?.status || "desk")}</span>
-          <em>${esc(token ? formatUsd(token.market_cap) : "—")}</em>
+          <em>${esc(token ? exactUsd(token.market_cap) || "—" : "—")}</em>
         </span>
       </button>
       <div class="feature-side">
@@ -635,7 +636,7 @@ function deskLaunch(token, buyers, index = 0) {
     <span class="rank">${esc(String(index + 1).padStart(2, "0"))}</span>
     <i class="swatch" style="background:${esc(funding?.color || "#2ec8ea")}"></i>
     <span class="ov-main"><b>$${esc(token.symbol || "—")}</b><span>${esc(detail)}</span></span>
-    <span class="score">${esc(formatUsd(token.market_cap))}</span>
+    <span class="score">${esc(exactUsd(token.market_cap) || "—")}</span>
   </button>`;
 }
 
@@ -795,18 +796,18 @@ function viewTokens() {
     ${dataTable(
       [
         { label: "Status", key: "status", type: "text", width: "7%" },
-        { label: "Token", key: "symbol", type: "text", width: "7%" },
+        { label: "Token", key: "symbol", type: "text", width: "6%" },
         { label: "Rival", key: "rival", type: "text", width: "5%" },
         { label: `Launched (${zoneLabel()})`, key: "launched", type: "number", width: "12%" },
         { label: `Added (${zoneLabel()})`, key: "added", type: "number", width: "12%" },
         { label: "Liquidity", key: "liquidity", type: "number", align: "right", width: "7%" },
-        { label: "MCap", key: "mcap", type: "number", align: "right", width: "5%" },
+        { label: "MCap", key: "mcap", type: "number", align: "right", width: "9%" },
         { label: "ATH", key: "ath", type: "number", align: "right", width: "6%" },
         { label: "Profit", key: "profit", type: "number", align: "right", width: "14%" },
         { label: "24h", key: "change", type: "number", align: "right", width: "6%" },
         { label: "Total tx", key: "txTotal", type: "number", align: "right", width: "6%" },
         { label: "24h tx", key: "tx24h", type: "number", align: "right", width: "5%" },
-        { label: "Paid", key: "paid", type: "number", width: "8%" },
+        { label: "Paid", key: "paid", type: "number", width: "5%" },
       ],
       displayTokenRows(),
       tokenRow,
@@ -969,7 +970,7 @@ function tokenRow(token) {
     <td>${esc(formatKst(token.launched, true))}</td>
     <td>${esc(formatKst(token.added, true))}</td>
     <td class="num">${esc(formatUsd(token.liquidity))}</td>
-    <td class="num">${esc(formatUsd(token.mcap))}</td>
+    <td class="num mcap-exact" title="${esc(exactUsd(token.mcap))}">${esc(exactUsd(token.mcap) || "—")}</td>
     <td class="num" title="${esc(exactUsd(token.ath))}">${esc(formatUsd(token.ath))}</td>
     <td class="num profit-cell">${profitCell(token)}</td>
     <td class="num">${changeCell(token.change)}</td>
@@ -1023,7 +1024,7 @@ function displayTokenRows() {
         launched: launchStamp(token.created_at, token.created_block, pair.pair_created_at || token.pair_created_at),
         added: numberOrNull(token.liquidity_added_at),
         liquidity: numberOrNull(pair.liquidity_usd),
-        mcap: numberOrNull(pair.market_cap),
+        mcap: positiveAmount(token.market_cap) ?? positiveAmount(pair.market_cap),
         ath: numberOrNull(token.ath_market_cap),
         profit: token.profit_checked_at ? Number(token.profit_wei || 0) / 1e18 : null,
         profitWei: token.profit_wei,
@@ -1073,6 +1074,11 @@ function collapseMainV4(rows) {
 function preferMain(row, current) {
   if (row.isMain !== current.isMain) return row.isMain;
   return (Number(row.txTotal) || 0) > (Number(current.txTotal) || 0);
+}
+
+function positiveAmount(value) {
+  const number = numberOrNull(value);
+  return number > 0 ? number : null;
 }
 
 function numberOrNull(value) {
@@ -1366,7 +1372,7 @@ function buyerTradeRow(trade) {
   return `<tr>
     <td>${esc(formatKst(trade.timestamp))}</td>
     <td><span class="pill ${trade.side === "buy" ? "live" : "rugged"}">${esc(trade.side)}</span></td>
-    <td class="num">${esc(formatUsd(trade.market_cap))}</td>
+    <td class="num">${esc(exactUsd(trade.market_cap) || "—")}</td>
     <td class="num" title="${esc(exactSwapTitle(trade))}">${esc(swapAmountLabel(trade))}</td>
     <td><b>${esc(token)}</b>${name}</td>
     <td>${esc(trade.buyer_label || shortAddr(trade.buyer_address))}</td>
@@ -4483,7 +4489,7 @@ function paintDrawer() {
       </div>
       <div class="metrics">
         ${metric("Price", formatPrice(token.price_usd))}
-        ${metric("MCap", formatUsd(token.market_cap))}
+        ${metric("MCap", exactUsd(token.market_cap) || "—")}
         ${metric("ATH", formatUsd(token.ath_market_cap))}
         ${metric("Liquidity", formatUsd(token.liquidity_usd))}
         ${metric("24h", formatChange(token.price_change_24h), moveTone)}

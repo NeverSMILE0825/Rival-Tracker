@@ -22,7 +22,7 @@ function renderOverlay(card, logo) {
   const created = clip(card.createdLabel || "", 28);
   const age = clip(card.ageLabel || "", 16);
   const rank = Number(card.rank) > 0 ? `#${Number(card.rank)}` : "";
-  const cap = money(card.marketCap);
+  const cap = exactMoney(card.marketCap);
   const volume = money(card.volume24h);
   const liquidity = money(card.liquidityUsd);
   const move = change(card.priceChange24h);
@@ -54,7 +54,7 @@ function renderOverlay(card, logo) {
     <text x="150" y="444" font-family="Arial" font-size="18" fill="#d5dde8">${xml(name)}</text>
     <text x="150" y="472" font-family="Arial" font-size="15" fill="#9fb0c3">${xml(created)}</text>
     <text x="620" y="404" font-family="Arial" font-size="13" font-weight="700" fill="#b7c3d4" letter-spacing="1.4">MCAP</text>
-    <text x="620" y="440" font-family="Arial" font-size="28" font-weight="700" fill="#ffffff">${xml(cap)}</text>
+    <text x="620" y="440" font-family="Arial" font-size="${cap.length > 14 ? 16 : 22}" font-weight="700" fill="#ffffff">${xml(cap)}</text>
     <text x="620" y="470" font-family="Arial" font-size="16" font-weight="700" fill="${move.color}">${xml(move.text)}</text>
     <text x="830" y="404" font-family="Arial" font-size="13" font-weight="700" fill="#b7c3d4" letter-spacing="1.4">24H VOL</text>
     <text x="830" y="440" font-family="Arial" font-size="28" font-weight="700" fill="#ffffff">${xml(volume)}</text>
@@ -107,6 +107,13 @@ function clip(value, max) {
   const text = String(value || "").replace(/\s+/g, " ").trim();
   if (text.length <= max) return text;
   return `${text.slice(0, max - 1)}…`;
+}
+
+function exactMoney(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0 || number > 1e12) return "—";
+  if (number < 0.01) return `$${number.toPrecision(2)}`;
+  return `$${number.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 function money(value) {

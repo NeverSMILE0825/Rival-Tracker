@@ -1,4 +1,4 @@
-import { getSettings, getToken, listTokenAddresses, noteLiquidityAdded, replaceTokenPairs, setTokenBanner, updateTokenMarket } from "./db.js";
+import { getSettings, getToken, listTokenAddresses, noteLiquidityAdded, noteMarketCap, replaceTokenPairs, setTokenBanner, updateTokenMarket } from "./db.js";
 import { fetchAlikePools, fetchPairSwaps, pickMainV4, quoteScore } from "./v4pools.js";
 import { nowSec, sleep } from "./util.js";
 
@@ -29,6 +29,11 @@ function exchangeLabel(pair) {
   if (version) return version.toLowerCase();
   if (labels[0]) return labels[0].toLowerCase();
   return String(pair.dexId || "").toLowerCase();
+}
+
+function usableCap(value) {
+  const number = Number(value);
+  return number > 0 && number <= 1e12 ? number : 0;
 }
 
 function pairStatus(liquidity, threshold) {
@@ -221,6 +226,7 @@ async function rememberLaunchMarket(token, pairs) {
   if (!winner) return;
   const previousPeak = Number(existing.peak_liquidity_usd) || 0;
   const liquidity = Number(winner.liquidityUsd ?? 0);
+  winner.marketCap = await resolveMarketCap(token, enriched, winner.priceUsd, existing.market_cap, winner.marketCap);
   const v4 = String(winner.label || "").toLowerCase() === "v4";
   updateTokenMarket(token, {
     pairAddress: winner.pairAddress || null,
@@ -259,7 +265,7 @@ async function listedSupply(address) {
       const total = Number(metrics.totalSupply);
       const max = Number(metrics.maxSupply);
       const circulating = Number(metrics.circulatingSupply);
-      value = total > 0 ? total : max > 0 ? max : circulating > 0 ? circulating : 0;
+      value = circulating > 0 ? circulating : total > 0 ? total : max > 0 ? max : 0;
     }
   } catch (error) {
     console.error("token supply", error.message);
@@ -268,12 +274,29 @@ async function listedSupply(address) {
   return value;
 }
 
+async function resolveMarketCap(address, records, priceUsd, existingCap, winnerCap) {
+  let cap = usableCap(winnerCap);
+  if (!(cap > 0)) {
+    for (const record of records || []) {
+      const value = usableCap(record.marketCap);
+      if (value > cap) cap = value;
+    }
+  }
+  if (!(cap > 0) && Number(priceUsd) > 0) {
+    const supply = await listedSupply(address);
+    const computed = Number(priceUsd) * supply;
+    if (usableCap(computed)) cap = computed;
+  }
+  if (!(cap > 0)) cap = usableCap(existingCap);
+  return cap > 0 ? cap : null;
+}
+
 function dexCap(pairs, token) {
   const want = String(token || "").toLowerCase();
   const rows = pairs.filter((pair) => String(pair.baseToken?.address || "").toLowerCase() === want);
   rows.sort((a, b) => (Number(b.liquidity?.usd) || 0) - (Number(a.liquidity?.usd) || 0));
   for (const row of rows) {
-    const cap = Number(row.marketCap) || Number(row.fdv);
+    const cap = usableCap(row.marketCap);
     if (cap > 0 && (Number(row.liquidity?.usd) || 0) > 0) return cap;
   }
   return 0;
@@ -300,18 +323,35 @@ function poolPrice(rows) {
 export async function lookupTradeCap(address) {
   const token = String(address || "").toLowerCase();
   if (!/^0x[a-f0-9]{40}$/.test(token)) return null;
+  let pairs = [];
   try {
     const response = await fetch(`https://api.dexscreener.com/tokens/v1/ethereum/${token}`, {
       signal: AbortSignal.timeout(4000),
     });
     if (response.ok) {
       const payload = await response.json();
-      const pairs = Array.isArray(payload) ? payload : payload.pairs || [];
+      pairs = Array.isArray(payload) ? payload : payload.pairs || [];
       const cap = dexCap(pairs, token);
-      if (cap > 0) return cap;
+      if (cap > 0) {
+        noteMarketCap(token, cap);
+        return cap;
+      }
     }
   } catch (error) {
     console.error("trade cap", error.message);
+  }
+  const priced = pairs
+    .filter((pair) => String(pair.baseToken?.address || "").toLowerCase() === token && Number(pair.priceUsd) > 0 && Number(pair.liquidity?.usd) > 0)
+    .sort((a, b) => (Number(b.liquidity?.usd) || 0) - (Number(a.liquidity?.usd) || 0))[0];
+  if (priced) {
+    const supply = await listedSupply(token);
+    if (supply > 0) {
+      const cap = usableCap(Number(priced.priceUsd) * supply);
+      if (cap > 0) {
+        noteMarketCap(token, cap);
+        return cap;
+      }
+    }
   }
   try {
     const [pools, supply] = await Promise.all([
@@ -319,12 +359,18 @@ export async function lookupTradeCap(address) {
       listedSupply(token),
     ]);
     const price = poolPrice(pools);
-    if (price > 0 && supply > 0) return price * supply;
+    if (price > 0 && supply > 0) {
+      const cap = usableCap(price * supply);
+      if (cap > 0) {
+        noteMarketCap(token, cap);
+        return cap;
+      }
+    }
   } catch (error) {
     console.error("trade cap", error.message);
   }
   const stored = getToken(token);
-  const cap = Number(stored?.market_cap);
+  const cap = usableCap(stored?.market_cap);
   const age = nowSec() - (Number(stored?.market_at) || 0);
   if (cap > 0 && age >= 0 && age < 10 * 60) return cap;
   return null;
@@ -432,7 +478,7 @@ export function startLiveMarkets() {
   run(
     "live markets",
     () => listTokenAddresses("WHERE created_at >= ? ORDER BY created_at DESC LIMIT 30", [nowSec() - 6 * 3600]),
-    20000,
+    8000,
     { transfers: false },
   ).then(() => {
     liveMarketStarted = false;
@@ -530,10 +576,7 @@ async function refreshMarketsNow(addresses, options = {}) {
       }
       const liquidity = Number(winner.liquidityUsd ?? 0);
       const peak = Math.max(previousPeak, liquidity);
-      if (!(Number(winner.marketCap) > 0) && Number(winner.priceUsd) > 0) {
-        const supply = await listedSupply(address);
-        if (supply > 0) winner.marketCap = Number(winner.priceUsd) * supply;
-      }
+      winner.marketCap = await resolveMarketCap(address, records, winner.priceUsd, existing.market_cap, winner.marketCap);
       updateTokenMarket(address, {
         pairAddress: winner.pairAddress || null,
         dex: winner.dex,

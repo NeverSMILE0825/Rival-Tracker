@@ -120,6 +120,13 @@ function sane(value, ceiling) {
   return number;
 }
 
+function exactMoney(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0 || number > 1e12) return "";
+  if (number < 0.01) return `$${number.toPrecision(2)}`;
+  return `$${number.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
 function money(value) {
   const number = sane(value, 1e12);
   if (!number) return "";
@@ -430,17 +437,17 @@ export function renderReport(period) {
 
   if (period.kind === "week" || period.kind === "month") {
     const survivors = launches.filter((token) => token.status === "live").sort((a, b) => Number(a.launched) - Number(b.launched)).slice(0, 5);
-    pushSection(lines, "🌱 Long live", survivors.map((token) => tokenLine(token, `launched ${clockDay(token.launched)} ${clockHour(token.launched)} · MC ${money(token.market_cap) || "—"} · ATH ${money(token.ath_market_cap) || "—"}`)));
-    pushSection(lines, "💰 Top income", top(launches, limit, (token) => profitEth(token.profit_wei)).map((token) => tokenLine(token, `+${formatEth(token.profit_wei)} ETH · ${Number(token.profit_buys) || 0} buys + ${Number(token.profit_sells) || 0} sells · MC ${money(token.market_cap) || "—"}`)));
-    pushSection(lines, "🚀 Biggest runs", top(launches, limit, (token) => sane(token.ath_market_cap, 1e12)).map((token) => tokenLine(token, `ATH ${money(token.ath_market_cap)} · now ${money(token.market_cap) || "—"}`)));
+    pushSection(lines, "🌱 Long live", survivors.map((token) => tokenLine(token, `launched ${clockDay(token.launched)} ${clockHour(token.launched)} · MC ${exactMoney(token.market_cap) || "—"} · ATH ${money(token.ath_market_cap) || "—"}`)));
+    pushSection(lines, "💰 Top income", top(launches, limit, (token) => profitEth(token.profit_wei)).map((token) => tokenLine(token, `+${formatEth(token.profit_wei)} ETH · ${Number(token.profit_buys) || 0} buys + ${Number(token.profit_sells) || 0} sells · MC ${exactMoney(token.market_cap) || "—"}`)));
+    pushSection(lines, "🚀 Biggest runs", top(launches, limit, (token) => sane(token.ath_market_cap, 1e12)).map((token) => tokenLine(token, `ATH ${money(token.ath_market_cap)} · now ${exactMoney(token.market_cap) || "—"}`)));
   } else {
     pushSection(lines, "🚀 Pumps", top(launches, limit, (token) => {
       const change = Number(token.price_change_24h);
       return Number.isFinite(change) && change > 0 && change < 1e6 ? change : 0;
-    }).map((token) => tokenLine(token, `${move(token.price_change_24h)} in 24h · MC ${money(token.market_cap) || "—"}`)));
+    }).map((token) => tokenLine(token, `${move(token.price_change_24h)} in 24h · MC ${exactMoney(token.market_cap) || "—"}`)));
     pushSection(lines, "💰 Income", top(launches, limit, (token) => profitEth(token.profit_wei)).map((token) => tokenLine(token, `+${formatEth(token.profit_wei)} ETH · ${Number(token.profit_buys) || 0} buys + ${Number(token.profit_sells) || 0} sells`)));
-    pushSection(lines, "🔄 Most swaps", top(launches, limit, (token) => sane(token.txns_24h, 1e8)).map((token) => tokenLine(token, `${Math.round(sane(token.txns_24h, 1e8))} swaps in 24h · MC ${money(token.market_cap) || "—"}`)));
-    pushSection(lines, "🏔️ High ATH", top(launches, limit, (token) => sane(token.ath_market_cap, 1e12)).map((token) => tokenLine(token, `ATH ${money(token.ath_market_cap)} · now ${money(token.market_cap) || "—"}`)));
+    pushSection(lines, "🔄 Most swaps", top(launches, limit, (token) => sane(token.txns_24h, 1e8)).map((token) => tokenLine(token, `${Math.round(sane(token.txns_24h, 1e8))} swaps in 24h · MC ${exactMoney(token.market_cap) || "—"}`)));
+    pushSection(lines, "🏔️ High ATH", top(launches, limit, (token) => sane(token.ath_market_cap, 1e12)).map((token) => tokenLine(token, `ATH ${money(token.ath_market_cap)} · now ${exactMoney(token.market_cap) || "—"}`)));
   }
 
   const leaders = tradeLeaders(trades, known);
