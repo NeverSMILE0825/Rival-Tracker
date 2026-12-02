@@ -4314,8 +4314,14 @@ function pnlCalendarHtml(cal, monthDays) {
   let downWei = 0n;
   let upCount = 0;
   let downCount = 0;
+  let txCount = 0;
+  let buyCount = 0;
+  let sellCount = 0;
   let maxAbs = 0n;
   for (const day of monthDays) {
+    buyCount += Number(day.buys) || 0;
+    sellCount += Number(day.sells) || 0;
+    txCount += (Number(day.buys) || 0) + (Number(day.sells) || 0);
     const pnl = BigInt(day.pnlWei || "0");
     const abs = pnl < 0n ? -pnl : pnl;
     if (abs > maxAbs) maxAbs = abs;
@@ -4353,9 +4359,10 @@ function pnlCalendarHtml(cal, monthDays) {
     const tone = pnl > 0n ? "up" : pnl < 0n ? "down" : "flat";
     const abs = pnl < 0n ? -pnl : pnl;
     const heat = maxAbs > 0n ? Math.max(0.16, Number((abs * 1000n) / maxAbs) / 1000) : 0.16;
-    const detail = `${day.buys} buys · ${compactEth(day.buyWei)} ETH in · ${day.sells} sells · ${compactEth(day.sellWei)} ETH out`;
+    const txs = (Number(day.buys) || 0) + (Number(day.sells) || 0);
+    const detail = `${txs} tx · ${day.buys} buys · ${compactEth(day.buyWei)} ETH in · ${day.sells} sells · ${compactEth(day.sellWei)} ETH out`;
     const value = pnl === 0n ? "0" : `<i>◆</i> ${esc(compactEth(pnl.toString()))}`;
-    return `<div class="pnl-day ${tone}" style="--heat:${heat.toFixed(3)}" title="${esc(detail)}"><span class="pnl-date">${number}</span><span class="pnl-value">${value}</span></div>`;
+    return `<div class="pnl-day ${tone}" style="--heat:${heat.toFixed(3)}" title="${esc(detail)}"><span class="pnl-date">${number}</span><span class="pnl-value"><b>${value}</b><small>${txs.toLocaleString()} tx</small></span></div>`;
   }).join("");
   const body = cal.loading
     ? `<p class="muted pnl-note">Adding up this buyer's trades.</p>`
@@ -4365,6 +4372,7 @@ function pnlCalendarHtml(cal, monthDays) {
           <div class="pnl-total ${total < 0n ? "down" : total > 0n ? "up" : ""}"><i>◆</i> ${esc(compactEth(total.toString()))}</div>
           <div class="pnl-bar" aria-hidden="true"><span class="up" style="width:${upPct.toFixed(2)}%"></span><span class="down" style="width:${downPct.toFixed(2)}%"></span></div>
           <div class="pnl-split"><span class="up">${upCount} / <i>◆</i> ${esc(compactEth(upWei.toString()))}</span><span class="down">${downCount} / <i>◆</i> ${esc(downWei > 0n ? `-${compactEth(downWei.toString())}` : "0")}</span></div>
+          <div class="pnl-tx">${txCount.toLocaleString()} tx · ${buyCount.toLocaleString()} buys · ${sellCount.toLocaleString()} sells</div>
         </div>
         <div class="pnl-dow">${["M", "T", "W", "T", "F", "S", "S"].map((label) => `<span>${label}</span>`).join("")}</div>
         <div class="pnl-grid">${cells}</div>
@@ -4379,7 +4387,7 @@ function pnlCalendarHtml(cal, monthDays) {
         <button class="icon-close" type="button" data-act="close-pnl" aria-label="Close">×</button>
       </div>
     </div>
-    <p class="muted pnl-sub">${esc(name)} · each day is ETH sold minus ETH bought, UTC+9.</p>
+    <p class="muted pnl-sub">${esc(name)} · each day is ETH sold minus ETH bought, and the trades detected that day, UTC+9.</p>
     ${body}
   </section>`;
 }
