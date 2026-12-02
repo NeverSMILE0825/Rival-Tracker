@@ -4232,6 +4232,20 @@ function pnlNow() {
   return { month, day };
 }
 
+function compactUsd(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "—";
+  const sign = number < 0 ? "-" : "";
+  const abs = Math.abs(number);
+  let body = "0";
+  if (abs >= 1e9) body = `${(abs / 1e9).toFixed(2)}B`;
+  else if (abs >= 1e6) body = `${(abs / 1e6).toFixed(2)}M`;
+  else if (abs >= 1e3) body = `${(abs / 1e3).toFixed(2)}K`;
+  else if (abs >= 1) body = abs.toFixed(2);
+  else if (abs > 0) body = abs.toPrecision(2);
+  return `${sign}$${body}`;
+}
+
 function compactEth(weiText) {
   let wei = 0n;
   try {
@@ -4268,7 +4282,8 @@ function openBuyerPnl(buyerId) {
     toast("Add a buyer first");
     return;
   }
-  state.pnl = { buyerId: buyer.id, month: pnlNow().month, monthPinned: false, days: [], loading: true, error: "" };
+  const unit = state.pnl?.unit === "usd" ? "usd" : "eth";
+  state.pnl = { buyerId: buyer.id, month: pnlNow().month, monthPinned: false, days: [], loading: true, error: "", unit };
   paintPnl();
   loadBuyerPnl(buyer.id);
 }
@@ -4305,9 +4320,10 @@ function paintPnl() {
   const signature = [
     cal.buyerId,
     cal.month,
+    cal.unit === "usd" ? "usd" : "eth",
     cal.loading ? "loading" : "ready",
     cal.error || "",
-    monthDays.map((day) => `${day.day}:${day.pnlWei}:${day.buys}:${day.sells}`).join(","),
+    monthDays.map((day) => `${day.day}:${day.pnlWei}:${day.buys}:${day.sells}:${day.buyUsd}:${day.sellUsd}`).join(","),
   ].join("|");
   if (!root) {
     root = document.createElement("div");
@@ -4328,40 +4344,63 @@ function pnlCalendarHtml(cal, monthDays) {
   const options = (state.data?.buyers || [])
     .map((item) => `<option value="${item.id}" ${item.id === Number(cal.buyerId) ? "selected" : ""}>${esc(buyerName(item))}${Number(item.enabled) === 0 ? " (off)" : ""}</option>`)
     .join("");
+  const unit = cal.unit === "usd" ? "usd" : "eth";
+  const money = (wei, usd) => unit === "usd" ? compactUsd(usd) : compactEth(typeof wei === "bigint" ? wei.toString() : wei);
   const byDay = new Map(monthDays.map((day) => [day.day, day]));
   let upWei = 0n;
   let downWei = 0n;
+  let buyWei = 0n;
+  let sellWei = 0n;
+  let upUsd = 0;
+  let downUsd = 0;
+  let buyUsd = 0;
+  let sellUsd = 0;
   let upCount = 0;
   let downCount = 0;
   let txCount = 0;
   let buyCount = 0;
   let sellCount = 0;
   let maxAbs = 0n;
+  let maxAbsUsd = 0;
   for (const day of monthDays) {
     buyCount += Number(day.buys) || 0;
     sellCount += Number(day.sells) || 0;
     txCount += (Number(day.buys) || 0) + (Number(day.sells) || 0);
+    const bought = BigInt(day.buyWei || "0");
+    const sold = BigInt(day.sellWei || "0");
+    buyWei += bought;
+    sellWei += sold;
+    buyUsd += Number(day.buyUsd) || 0;
+    sellUsd += Number(day.sellUsd) || 0;
     const pnl = BigInt(day.pnlWei || "0");
     const abs = pnl < 0n ? -pnl : pnl;
     if (abs > maxAbs) maxAbs = abs;
-    if (pnl > 0n) {
+    const pnlUsd = Number(day.pnlUsd) || 0;
+    if (Math.abs(pnlUsd) > maxAbsUsd) maxAbsUsd = Math.abs(pnlUsd);
+    const positive = unit === "usd" ? pnlUsd > 0 : pnl > 0n;
+    const negative = unit === "usd" ? pnlUsd < 0 : pnl < 0n;
+    if (positive) {
       upWei += pnl;
+      upUsd += pnlUsd;
       upCount += 1;
-    } else if (pnl < 0n) {
+    } else if (negative) {
       downWei += -pnl;
+      downUsd += -pnlUsd;
       downCount += 1;
     }
   }
   const total = upWei - downWei;
-  const span = upWei + downWei;
-  const upPct = span > 0n ? Number((upWei * 10000n) / span) / 100 : 0;
-  const downPct = span > 0n ? 100 - upPct : 0;
+  const totalUsd = upUsd - downUsd;
+  const span = unit === "usd" ? upUsd + downUsd : Number(upWei + downWei);
+  const upPct = span > 0 ? (unit === "usd" ? upUsd / span * 100 : Number((upWei * 10000n) / (upWei + downWei)) / 100) : 0;
+  const downPct = span > 0 ? 100 - upPct : 0;
   let streak = 0;
   let run = 0;
   for (const iso of pnlMonthCells(cal.month)) {
     if (!iso) continue;
-    const pnl = BigInt(byDay.get(iso)?.pnlWei || "0");
-    if (pnl > 0n) {
+    const row = byDay.get(iso);
+    const positive = unit === "usd" ? Number(row?.pnlUsd) > 0 : BigInt(row?.pnlWei || "0") > 0n;
+    if (positive) {
       run += 1;
       if (run > streak) streak = run;
     } else run = 0;
@@ -4375,30 +4414,39 @@ function pnlCalendarHtml(cal, monthDays) {
       return `<div class="pnl-day empty${future ? " future" : ""}"><span class="pnl-date">${number}</span></div>`;
     }
     const pnl = BigInt(day.pnlWei || "0");
-    const tone = pnl > 0n ? "up" : pnl < 0n ? "down" : "flat";
-    const abs = pnl < 0n ? -pnl : pnl;
-    const heat = maxAbs > 0n ? Math.max(0.16, Number((abs * 1000n) / maxAbs) / 1000) : 0.16;
-    const txs = (Number(day.buys) || 0) + (Number(day.sells) || 0);
-    const detail = `${txs} tx · ${day.buys} buys · ${compactEth(day.buyWei)} ETH in · ${day.sells} sells · ${compactEth(day.sellWei)} ETH out`;
-    const value = pnl === 0n ? "0" : `<i>◆</i> ${esc(compactEth(pnl.toString()))}`;
-    return `<div class="pnl-day ${tone}" style="--heat:${heat.toFixed(3)}" title="${esc(detail)}"><span class="pnl-date">${number}</span><span class="pnl-value"><b>${value}</b><small>${txs.toLocaleString()} tx</small></span></div>`;
+    const pnlUsd = Number(day.pnlUsd) || 0;
+    const positive = unit === "usd" ? pnlUsd > 0 : pnl > 0n;
+    const negative = unit === "usd" ? pnlUsd < 0 : pnl < 0n;
+    const tone = positive ? "up" : negative ? "down" : "flat";
+    const heat = unit === "usd"
+      ? (maxAbsUsd > 0 ? Math.max(0.16, Math.abs(pnlUsd) / maxAbsUsd) : 0.16)
+      : (maxAbs > 0n ? Math.max(0.16, Number(((pnl < 0n ? -pnl : pnl) * 1000n) / maxAbs) / 1000) : 0.16);
+    const buys = Number(day.buys) || 0;
+    const sells = Number(day.sells) || 0;
+    const buyText = money(day.buyWei, day.buyUsd);
+    const sellText = money(day.sellWei, day.sellUsd);
+    const netText = money(pnl.toString(), pnlUsd);
+    const flat = unit === "usd" ? pnlUsd === 0 : pnl === 0n;
+    const detail = `${countWord(buys, "buy", "buys")} · ${buyText} · ${countWord(sells, "sell", "sells")} · ${sellText}`;
+    const value = flat ? "0" : `<i>◆</i> ${esc(netText)}`;
+    return `<div class="pnl-day ${tone}" style="--heat:${heat.toFixed(3)}" title="${esc(detail)}"><span class="pnl-date">${number}</span><span class="pnl-value"><b>${value}</b><small class="pnl-legs"><span>${esc(countWord(buys, "buy", "buys"))} · ${esc(buyText)}</span><span>${esc(countWord(sells, "sell", "sells"))} · ${esc(sellText)}</span></small></span></div>`;
   }).join("");
   const body = cal.loading
     ? `<p class="muted pnl-note">Adding up this buyer's trades.</p>`
     : cal.error
       ? `<p class="muted pnl-note">${esc(cal.error)}</p>`
       : `<div class="pnl-summary">
-          <div class="pnl-total ${total < 0n ? "down" : total > 0n ? "up" : ""}"><i>◆</i> ${esc(compactEth(total.toString()))}</div>
+          <div class="pnl-total ${unit === "usd" ? (totalUsd < 0 ? "down" : totalUsd > 0 ? "up" : "") : (total < 0n ? "down" : total > 0n ? "up" : "")}"><i>◆</i> ${esc(money(total, totalUsd))}</div>
           <div class="pnl-bar" aria-hidden="true"><span class="up" style="width:${upPct.toFixed(2)}%"></span><span class="down" style="width:${downPct.toFixed(2)}%"></span></div>
-          <div class="pnl-split"><span class="up">${upCount} / <i>◆</i> ${esc(compactEth(upWei.toString()))}</span><span class="down">${downCount} / <i>◆</i> ${esc(downWei > 0n ? `-${compactEth(downWei.toString())}` : "0")}</span></div>
-          <div class="pnl-tx">${txCount.toLocaleString()} tx · ${buyCount.toLocaleString()} buys · ${sellCount.toLocaleString()} sells</div>
+          <div class="pnl-split"><span class="up">${upCount} / <i>◆</i> ${esc(money(upWei, upUsd))}</span><span class="down">${downCount} / <i>◆</i> ${esc(unit === "usd" ? (downUsd > 0 ? compactUsd(-downUsd) : "0") : (downWei > 0n ? `-${compactEth(downWei.toString())}` : "0"))}</span></div>
+          <div class="pnl-tx">${txCount.toLocaleString()} tx · ${esc(countWord(buyCount, "buy", "buys"))} · ${esc(money(buyWei, buyUsd))} · ${esc(countWord(sellCount, "sell", "sells"))} · ${esc(money(sellWei, sellUsd))}</div>
         </div>
         <div class="pnl-dow">${["M", "T", "W", "T", "F", "S", "S"].map((label) => `<span>${label}</span>`).join("")}</div>
         <div class="pnl-grid">${cells}</div>
         <p class="pnl-streak">Best positive streak in ${esc(MONTHS_SHORT[(part || 1) - 1] || "this month")}: ${streak}d</p>`;
   return `<section class="pnl-modal" role="dialog" aria-modal="true" aria-label="PnL calendar">
     <div class="pnl-head">
-      <div class="pnl-title"><h3>PnL calendar</h3><span class="pnl-chip">ETH</span><select data-act="pnl-buyer" aria-label="Buyer">${options}</select></div>
+      <div class="pnl-title"><h3>PnL calendar</h3><div class="pnl-unit" role="group" aria-label="Value unit"><button type="button" class="${unit === "eth" ? "on" : ""}" data-act="pnl-unit" data-unit="eth">ETH</button><button type="button" class="${unit === "usd" ? "on" : ""}" data-act="pnl-unit" data-unit="usd">USD</button></div><select data-act="pnl-buyer" aria-label="Buyer">${options}</select></div>
       <div class="pnl-nav">
         <button class="btn" type="button" data-act="pnl-month" data-delta="-1" ${cal.month <= "2020-01" ? "disabled" : ""} aria-label="Previous month">‹</button>
         <b>${esc(title)}</b>
@@ -4406,7 +4454,7 @@ function pnlCalendarHtml(cal, monthDays) {
         <button class="icon-close" type="button" data-act="close-pnl" aria-label="Close">×</button>
       </div>
     </div>
-    <p class="muted pnl-sub">${esc(name)} · each day is ETH sold minus ETH bought, and the trades detected that day, UTC+9.</p>
+    <p class="muted pnl-sub">${esc(name)} · each day is ${unit === "usd" ? "USD" : "ETH"} sold minus ${unit === "usd" ? "USD" : "ETH"} bought, with that day's buys and sells, UTC+9.</p>
     ${body}
   </section>`;
 }
@@ -4874,7 +4922,8 @@ function onInput(event) {
   if (event.target.dataset.act === "pnl-buyer") {
     const id = Number(event.target.value);
     if (!state.pnl || id === Number(state.pnl.buyerId)) return;
-    state.pnl = { buyerId: id, month: pnlNow().month, monthPinned: false, days: [], loading: true, error: "" };
+    const unit = state.pnl.unit === "usd" ? "usd" : "eth";
+    state.pnl = { buyerId: id, month: pnlNow().month, monthPinned: false, days: [], loading: true, error: "", unit };
     paintPnl();
     loadBuyerPnl(id);
     return;
@@ -5377,6 +5426,12 @@ async function onClick(event) {
       return;
     }
     openBuyerPnl(buyer.id);
+    return;
+  }
+  if (act === "pnl-unit") {
+    if (!state.pnl) return;
+    state.pnl.unit = button.dataset.unit === "usd" ? "usd" : "eth";
+    paintPnl();
     return;
   }
   if (act === "pnl-month") {

@@ -674,20 +674,32 @@ function pnlDayKey(unix, offsetHours) {
   return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
 }
 
+function tradeUsd(row) {
+  const number = Number(row.amount_usd);
+  return Number.isFinite(number) && number > 0 ? number : 0;
+}
+
+function roundUsd(value) {
+  return Math.round(Number(value) * 100) / 100;
+}
+
 export function buyerPnlDays(buyerId, offsetHours = 9) {
-  const rows = db.prepare("SELECT timestamp, side, amount, amount_wei FROM buyer_trades WHERE buyer_id = ?").all(buyerId);
+  const rows = db.prepare("SELECT timestamp, side, amount, amount_wei, amount_usd FROM buyer_trades WHERE buyer_id = ?").all(buyerId);
   const days = new Map();
   for (const row of rows) {
     const time = Number(row.timestamp) || 0;
     if (!time) continue;
     const key = pnlDayKey(time, offsetHours);
-    const bag = days.get(key) || { day: key, buyWei: 0n, sellWei: 0n, buys: 0, sells: 0 };
+    const bag = days.get(key) || { day: key, buyWei: 0n, sellWei: 0n, buyUsd: 0, sellUsd: 0, buys: 0, sells: 0 };
     const wei = tradeWei(row);
+    const usd = tradeUsd(row);
     if (row.side === "sell") {
       bag.sellWei += wei;
+      bag.sellUsd += usd;
       bag.sells += 1;
     } else {
       bag.buyWei += wei;
+      bag.buyUsd += usd;
       bag.buys += 1;
     }
     days.set(key, bag);
@@ -699,6 +711,9 @@ export function buyerPnlDays(buyerId, offsetHours = 9) {
       buyWei: day.buyWei.toString(),
       sellWei: day.sellWei.toString(),
       pnlWei: (day.sellWei - day.buyWei).toString(),
+      buyUsd: roundUsd(day.buyUsd),
+      sellUsd: roundUsd(day.sellUsd),
+      pnlUsd: roundUsd(day.sellUsd - day.buyUsd),
       buys: day.buys,
       sells: day.sells,
     }));
