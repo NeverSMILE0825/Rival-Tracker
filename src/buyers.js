@@ -1,3 +1,4 @@
+import { parentPort, Worker } from "node:worker_threads";
 import { getSettings, listBuyers, listTrackedTokens, saveBuyerTrades, saveSettings } from "./db.js";
 import { notifyBuyerTrades } from "./telegram.js";
 import { formatSwapAmount, sleep } from "./util.js";
@@ -195,23 +196,41 @@ function wethMoves(frame) {
   return moves;
 }
 
+function addWei(map, address, wei) {
+  if (!address || wei <= 0n) return;
+  map.set(address, (map.get(address) || 0n) + wei);
+}
+
+function frameValue(frame) {
+  try {
+    return frame.value ? BigInt(frame.value) : 0n;
+  } catch {
+    return 0n;
+  }
+}
+
 function analyzeFrame(frame) {
   const from = String(frame.from || "").toLowerCase();
   const to = String(frame.to || "").toLowerCase();
-  const value = frame.value ? BigInt(frame.value) : 0n;
+  const value = frameValue(frame);
   const node = {
     tokens: ownTokenMoves(frame).map((move) => move.token),
     addresses: new Set([from, to]),
-    ethToPool: to === POOL ? value : 0n,
-    ethFromPool: from === POOL ? value : 0n,
-    weth: wethMoves(frame),
+    poolSpend: new Map(),
+    poolReceive: new Map(),
+    wethOut: new Map(),
+    wethIn: new Map(),
     children: [],
   };
+  if (to === POOL) addWei(node.poolSpend, from, value);
+  if (from === POOL) addWei(node.poolReceive, to, value);
   for (const move of ownTokenMoves(frame)) {
     node.addresses.add(move.src);
     node.addresses.add(move.dst);
   }
-  for (const move of node.weth) {
+  for (const move of wethMoves(frame)) {
+    addWei(node.wethOut, move.src, move.wei);
+    addWei(node.wethIn, move.dst, move.wei);
     node.addresses.add(move.src);
     node.addresses.add(move.dst);
   }
@@ -219,52 +238,65 @@ function analyzeFrame(frame) {
     const child = analyzeFrame(call);
     node.children.push(child);
     node.tokens.push(...child.tokens);
-    node.ethToPool += child.ethToPool;
-    node.ethFromPool += child.ethFromPool;
-    node.weth.push(...child.weth);
+    for (const [address, wei] of child.poolSpend) addWei(node.poolSpend, address, wei);
+    for (const [address, wei] of child.poolReceive) addWei(node.poolReceive, address, wei);
+    for (const [address, wei] of child.wethOut) addWei(node.wethOut, address, wei);
+    for (const [address, wei] of child.wethIn) addWei(node.wethIn, address, wei);
     for (const address of child.addresses) node.addresses.add(address);
   }
   return node;
 }
 
-function wethFlow(moves, buyer) {
-  let out = 0n;
-  let inn = 0n;
-  for (const move of moves) {
-    if (move.src === buyer && move.dst !== buyer) out += move.wei;
-    else if (move.dst === buyer && move.src !== buyer) inn += move.wei;
-  }
-  return { out, inn };
+function remaining(total, used, address) {
+  const value = (total.get(address) || 0n) - (used.get(address) || 0n);
+  return value > 0n ? value : 0n;
+}
+
+function once(pool, weth) {
+  if (pool > 0n && weth > 0n && pool === weth) return pool;
+  return (pool > 0n ? pool : 0n) + (weth > 0n ? weth : 0n);
 }
 
 function buyerZones(node, buyers, tracked) {
   const nested = node.children.flatMap((child) => buyerZones(child, buyers, tracked));
   const tokens = [...new Set(node.tokens.filter((token) => tracked.has(token)))];
-  const present = buyers.filter((buyer) => node.addresses.has(buyer.address));
-  if (!tokens.length || !present.length) return nested;
-  const coveredPoolTo = nested.reduce((sum, zone) => sum + zone.poolTo, 0n);
-  const coveredPoolFrom = nested.reduce((sum, zone) => sum + zone.poolFrom, 0n);
-  const extraPoolTo = node.ethToPool - coveredPoolTo;
-  const extraPoolFrom = node.ethFromPool - coveredPoolFrom;
+  if (!tokens.length) return nested;
+  const known = new Map(buyers.map((buyer) => [buyer.address, buyer]));
+  const usedSpend = new Map();
+  const usedReceive = new Map();
+  const usedOut = new Map();
+  const usedIn = new Map();
+  for (const zone of nested) {
+    addWei(usedSpend, zone.buyer, zone.poolTo);
+    addWei(usedReceive, zone.buyer, zone.poolFrom);
+    addWei(usedOut, zone.buyer, zone.wethOut);
+    addWei(usedIn, zone.buyer, zone.wethIn);
+  }
   const zones = [];
-  for (const buyer of present) {
-    const flow = wethFlow(node.weth, buyer.address);
-    const prior = nested.filter((zone) => zone.buyer === buyer.address);
-    const wethOut = flow.out - prior.reduce((sum, zone) => sum + zone.wethOut, 0n);
-    const wethIn = flow.inn - prior.reduce((sum, zone) => sum + zone.wethIn, 0n);
-    const poolTo = zones.length === 0 && extraPoolTo > 0n ? extraPoolTo : 0n;
-    const poolFrom = zones.length === 0 && extraPoolFrom > 0n ? extraPoolFrom : 0n;
-    const spend = (extraPoolTo > 0n ? extraPoolTo : 0n) + (wethOut > 0n ? wethOut : 0n);
-    const receive = (extraPoolFrom > 0n ? extraPoolFrom : 0n) + (wethIn > 0n ? wethIn : 0n);
+  const seen = new Set([
+    ...node.poolSpend.keys(),
+    ...node.poolReceive.keys(),
+    ...node.wethOut.keys(),
+    ...node.wethIn.keys(),
+  ]);
+  for (const address of seen) {
+    const buyer = known.get(address);
+    if (!buyer) continue;
+    const poolTo = remaining(node.poolSpend, usedSpend, address);
+    const poolFrom = remaining(node.poolReceive, usedReceive, address);
+    const wethOut = remaining(node.wethOut, usedOut, address);
+    const wethIn = remaining(node.wethIn, usedIn, address);
+    const spend = once(poolTo, wethOut);
+    const receive = once(poolFrom, wethIn);
     if (spend <= 0n && receive <= 0n) continue;
     zones.push({
-      buyer: buyer.address,
+      buyer: address,
       buyers: [buyer],
       tokens,
       poolTo,
       poolFrom,
-      wethOut: wethOut > 0n ? wethOut : 0n,
-      wethIn: wethIn > 0n ? wethIn : 0n,
+      wethOut,
+      wethIn,
       ethToPool: spend,
       ethFromPool: receive,
     });
@@ -339,40 +371,80 @@ async function tracedSwap(item) {
   }
 }
 
-async function readRange(buyers, tokenRows, fromBlock, toBlock) {
-  const tokens = new Map(tokenRows.map((token) => [String(token.address).toLowerCase(), token]));
-  const tracked = [...tokens.keys()].filter((address) => !QUOTES.has(address));
-  const known = buyers.map((buyer) => ({ ...buyer, address: String(buyer.address).toLowerCase() }));
-  const [logs, touched, direct] = await Promise.all([
-    tokenLogs(tracked, fromBlock, toBlock),
-    buyerTouchLogs(known, fromBlock, toBlock).catch((error) => {
+const receiptFails = new Map();
+
+async function readReceipt(hash) {
+  try {
+    const receipt = await rpc("eth_getTransactionReceipt", [hash]);
+    if (!receipt) throw new Error("Buyer receipt missing");
+    receiptFails.delete(hash);
+    return receipt;
+  } catch (error) {
+    const count = (receiptFails.get(hash) || 0) + 1;
+    receiptFails.set(hash, count);
+    if (count >= 3) {
+      receiptFails.delete(hash);
+      console.error("buyer receipt skipped", hash, error.message);
+      return null;
+    }
+    throw error;
+  }
+}
+
+function trackedTransfer(log, tokens) {
+  if (String(log.topics?.[0] || "").toLowerCase() !== TRANSFER) return false;
+  const token = String(log.address || "").toLowerCase();
+  return Boolean(token) && tokens.has(token) && !QUOTES.has(token);
+}
+
+async function buyerHashes(buyers, block) {
+  const [touched, direct] = await Promise.all([
+    buyerTouchLogs(buyers, block, block).catch((error) => {
       console.error("buyer wallet logs", error.message);
       return null;
     }),
-    directBuyerTxs(known, fromBlock, toBlock).catch((error) => {
+    directBuyerTxs(buyers, block, block).catch((error) => {
       console.error("buyer block filter", error.message);
       return null;
     }),
   ]);
-  let wanted = null;
-  if (touched || direct) {
-    wanted = new Set([
-      ...(touched || []).map(logHash).filter(Boolean),
-      ...(direct || []),
-    ]);
+  if (touched == null || direct == null) return null;
+  return new Set([
+    ...(touched || []).map(logHash).filter(Boolean),
+    ...(direct || []),
+  ]);
+}
+
+async function candidateSwaps(buyers, tokens, block) {
+  const wanted = await buyerHashes(buyers, block);
+  if (!wanted) {
+    const logs = await tokenLogs([...tokens.keys()], block, block);
+    const byHash = new Map();
+    for (const log of logs) {
+      const hash = logHash(log);
+      if (!hash || !trackedTransfer(log, tokens)) continue;
+      byHash.set(hash, { hash, blockNumber: block });
+    }
+    return [...byHash.values()];
   }
-  const byHash = new Map();
-  for (const log of logs) {
-    const hash = logHash(log);
-    const token = String(log.address || "").toLowerCase();
-    if (!hash || !tokens.has(token)) continue;
-    if (wanted && !wanted.has(hash)) continue;
-    const current = byHash.get(hash) || { hash, blockNumber: Number(BigInt(log.blockNumber || "0x0")) };
-    byHash.set(hash, current);
-  }
-  const price = byHash.size ? await ethUsd() : 0;
+  const found = [];
+  await runPool([...wanted], 8, async (hash) => {
+    const receipt = await readReceipt(hash);
+    if (!receipt || (receipt.status && BigInt(receipt.status) === 0n)) return;
+    if (!(receipt.logs || []).some((log) => trackedTransfer(log, tokens))) return;
+    found.push({ hash, blockNumber: Number(BigInt(receipt.blockNumber || hexBlock(block))) });
+  });
+  return found;
+}
+
+async function readBlock(buyers, tokenRows, block) {
+  const tokens = new Map(tokenRows.map((token) => [String(token.address).toLowerCase(), token]));
+  for (const quote of QUOTES) tokens.delete(quote);
+  const known = buyers.map((buyer) => ({ ...buyer, address: String(buyer.address).toLowerCase() }));
+  const items = await candidateSwaps(known, tokens, block);
+  if (!items.length) return [];
+  const price = await ethUsd();
   const trades = [];
-  const items = [...byHash.values()];
   await runPool(items, 4, async (item) => {
     const trace = await tracedSwap(item);
     if (!trace) return;
@@ -384,10 +456,8 @@ async function readRange(buyers, tokenRows, fromBlock, toBlock) {
       ethUsd: price,
     }));
   });
-  const times = new Map();
-  for (const trade of trades) {
-    trade.timestamp = await blockTime(trade.blockNumber, times);
-  }
+  const timestamp = await blockTime(block, new Map());
+  for (const trade of trades) trade.timestamp = timestamp;
   return trades.filter((trade) => trade.timestamp);
 }
 
@@ -411,15 +481,15 @@ async function tick() {
     saveSettings({ buyerSeenBlock: String(toBlock) });
     return;
   }
-  const trades = await readRange(watching, listTrackedTokens(), fromBlock, toBlock);
-  const fresh = saveBuyerTrades(trades);
-  saveSettings({ buyerSeenBlock: String(toBlock) });
-  if (fresh.length) notifyBuyerTrades(fresh);
+  for (let block = fromBlock; block <= toBlock; block += 1) {
+    const trades = await readBlock(watching, listTrackedTokens(), block);
+    const fresh = saveBuyerTrades(trades);
+    saveSettings({ buyerSeenBlock: String(block) });
+    if (fresh.length) notifyBuyerTrades(fresh);
+  }
 }
 
-export function startBuyerWatch() {
-  if (started) return;
-  started = true;
+function runBuyerWatch() {
   const loop = async () => {
     console.log("Buyer trades are watched on their own, apart from launch detection");
     while (true) {
@@ -437,3 +507,16 @@ export function startBuyerWatch() {
   };
   loop();
 }
+
+export function startBuyerWatch() {
+  if (started) return;
+  started = true;
+  const worker = new Worker(new URL("./buyers.js", import.meta.url));
+  worker.on("error", (error) => console.error("buyer watch", error.message));
+  worker.on("exit", (code) => {
+    started = false;
+    if (code !== 0) setTimeout(() => startBuyerWatch(), 2000);
+  });
+}
+
+if (parentPort) runBuyerWatch();
