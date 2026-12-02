@@ -439,6 +439,36 @@ tr.clickable:hover td { background: rgba(255,255,255,0.03); }
 .copy-icon:hover { background: rgba(255,255,255,0.06); }
 
 .rivals { display: flex; flex-direction: column; gap: 10px; }
+body[data-route="rivals"] .main { width: calc(100% - 32px); max-width: none; padding-top: 16px; }
+body[data-route="rivals"] .page-head { margin-bottom: 4px; }
+body[data-route="rivals"] .page-head h2 { font-size: 28px; }
+body[data-route="rivals"] .page-head .sub { margin-top: 4px; }
+body[data-route="rivals"] .rival-board { overflow: hidden; }
+body[data-route="rivals"] .rival-board table { table-layout: fixed; }
+body[data-route="rivals"] .rival-board th,
+body[data-route="rivals"] .rival-board td { overflow: hidden; text-overflow: ellipsis; }
+body[data-route="rivals"] .rival-board tbody td { height: 62px; }
+body[data-route="rivals"] .rival-board .table-scroll { overflow-x: hidden; }
+.rival-id { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.rival-id > div { min-width: 0; }
+.rival-id .name, .rival-id .addr { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rival-id .swatch { flex: none; }
+.day-stat { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.15; }
+.day-stat b { font-variant-numeric: tabular-nums; }
+.day-stat span { color: var(--muted); font-size: 11px; font-weight: 650; }
+.rival-board td.wait { color: var(--amber); }
+.rival-board td.queue { color: var(--blue); }
+.rival-board td.live { color: var(--green); }
+.rival-board td.thin { color: var(--amber); }
+.rival-board td.rug { color: var(--red); }
+.rival-board .scan-cell { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.rival-board .scan-meta { display: flex; gap: 8px; min-width: 0; color: var(--muted); font-size: 11px; }
+.rival-board .scan-eta { flex: none; max-width: 58%; color: var(--amber); font-weight: 700; }
+.rival-board .scan-detail { flex: 1; min-width: 0; }
+.rival-board .scan-eta, .rival-board .scan-detail, .rival-board .scan-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rival-board .scan-note { display: none; }
+.rival-board .mini-actions { flex-wrap: nowrap; justify-content: flex-end; }
+.rival-board .mini-actions .btn { padding: 6px 8px; }
 .rival {
   display: grid; grid-template-columns: 14px minmax(180px, 1.5fr) repeat(3, minmax(72px, 0.45fr)) auto;
   gap: 10px 14px; align-items: center; padding: 14px 16px;

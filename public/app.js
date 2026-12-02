@@ -417,6 +417,7 @@ function paintRivalProgress() {
     if (eta) eta.textContent = rival.scan_eta || "";
     if (detail) detail.textContent = rival.scan_detail || "";
     if (note) note.textContent = scanNote(rival);
+    card.title = [rival.scan_eta, rival.scan_detail, scanNote(rival)].filter(Boolean).join(" · ");
   }
 }
 
@@ -496,7 +497,7 @@ function paintView() {
     state.trends?.at || 0,
     state.buyerFilter,
     (state.data.buyers || []).map((buyer) => `${buyer.id}:${buyer.label}:${buyer.address}:${Number(buyer.enabled) === 0 ? 0 : 1}`).join(","),
-    (state.data.competitors || []).map((rival) => `${rival.id}:${Number(rival.enabled) === 0 ? 0 : 1}`).join(","),
+    (state.data.competitors || []).map((rival) => `${rival.id}:${Number(rival.enabled) === 0 ? 0 : 1}:${rival.waiting}:${rival.queued}:${rival.live}:${rival.thin}:${rival.rugged}:${rival.unlisted}:${rival.tokens}:${rival.day?.launches || 0}`).join(","),
     state.listPage?.key || "",
     state.listPage?.total || 0,
     (state.data.telegramChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
@@ -1733,25 +1734,51 @@ function ensureTrends() {
 
 function viewRivals() {
   if (state.rivalChain === "sol") return viewSolRivals();
+  const rivals = state.data.competitors || [];
   return `
     <div class="toolbar">
       <div class="chips">${chainChips("rivalChain")}</div>
       ${iconAction({ kind: "add", label: "Add rival", act: "add" })}
     </div>
-    <div class="rivals">
-      ${state.data.competitors.map(rivalCard).join("")}
+    <div class="table-panel rival-board">
+      <div class="table-scroll">
+        <table>
+          <colgroup>
+            <col style="width:16%" /><col style="width:8%" /><col style="width:8%" /><col style="width:7%" />
+            <col style="width:7%" /><col style="width:8%" /><col style="width:8%" /><col style="width:9%" />
+            <col style="width:13%" /><col style="width:16%" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>Rival</th>
+              <th class="num">Waiting</th>
+              <th class="num">Queued</th>
+              <th class="num">Live</th>
+              <th class="num">Thin</th>
+              <th class="num">Rugged</th>
+              <th class="num">Tokens</th>
+              <th class="num">24h</th>
+              <th>Scan</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rivals.length ? rivals.map(rivalRow).join("") : `<tr><td colspan="10"><div class="empty"><h3>No Ethereum rivals yet</h3><p>Add a wallet to follow its funded deployers and launches.</p></div></td></tr>`}
+          </tbody>
+        </table>
+      </div>
     </div>`;
 }
 
-function dayLine(day) {
+function dayCell(day) {
   const launches = Number(day?.launches) || 0;
-  if (!launches) return `<div class="day-line muted">Last 24h · no launches</div>`;
+  if (!launches) return `<div class="day-stat" title="No launches in the last 24 hours"><b>—</b><span>none</span></div>`;
   const paid = Math.round((Number(day.paid) || 0) / launches * 100);
   const gapSeconds = Number(day.gap);
   const gap = Number.isFinite(gapSeconds) && gapSeconds > 0 ? `${spanPhrase(gapSeconds)} after funding` : "";
   const hour = Number.isInteger(day.hour) ? `hot ${pad2(day.hour)}:00` : "";
-  const extra = [gap, hour].filter(Boolean).join(" · ");
-  return `<div class="day-line muted">Last 24h · ${launches} launch${launches === 1 ? "" : "es"} · ${paid}% paid${extra ? ` · ${esc(extra)}` : ""}</div>`;
+  const title = [`${launches} launch${launches === 1 ? "" : "es"}`, `${paid}% paid`, gap, hour].filter(Boolean).join(" · ");
+  return `<div class="day-stat" title="${esc(title)}"><b>${launches.toLocaleString()}</b><span>${paid}% paid</span></div>`;
 }
 
 function spanPhrase(seconds) {
@@ -1764,37 +1791,48 @@ function spanPhrase(seconds) {
   return mins ? `${hours}h ${mins}m` : `${hours}h`;
 }
 
-function rivalCard(rival) {
+function rivalRow(rival) {
   const percent = scanPercentOf(rival);
-  return `<article class="card rival">
-    <i class="swatch" style="background:${esc(rival.color)}"></i>
-    <div>
-      <div class="name">${esc(rival.label)} ${rival.enabled ? "" : `<span class="pill drained">paused</span>`}</div>
-      <div class="addr">${esc(rival.address)} ${copyIcon(rival.address)}</div>
-      ${dayLine(rival.day)}
-      ${rival.notes ? `<div class="muted" style="margin-top:6px;white-space:normal">${esc(rival.notes)}</div>` : ""}
-    </div>
-    <div><b>${rival.waiting}</b><div class="muted">waiting</div></div>
-    <div><b>${rival.live}</b><div class="muted">live</div></div>
-    <div><b>${rival.tokens}</b><div class="muted">tokens</div></div>
-    <div class="mini-actions">
-      <button class="switch ${Number(rival.enabled) === 0 ? "" : "on"}" type="button" data-act="toggle-rival" data-id="${rival.id}" aria-pressed="${Number(rival.enabled) === 0 ? "false" : "true"}" aria-label="${Number(rival.enabled) === 0 ? "Enable rival" : "Disable rival"}" title="${Number(rival.enabled) === 0 ? "Off" : "On"}"><span></span></button>
-      <button class="btn" data-act="scan" data-id="${rival.id}" ${scanning() ? "disabled" : ""}>Scan</button>
-      ${iconAction({ kind: "edit", label: "Edit", act: "edit", id: rival.id })}
-      ${iconAction({ kind: "delete", label: "Delete", act: "remove", id: rival.id })}
-    </div>
-    <div class="scan-cell" data-rival-card="${rival.id}">
-      <div class="scan-row">
-        <div class="scan-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}" aria-label="${esc(rival.label)} scan progress">
-          <div class="scan-fill ${percent >= 100 ? "done" : ""}" style="width:${percent}%"></div>
+  const scanTitle = [rival.scan_eta, rival.scan_detail, scanNote(rival)].filter(Boolean).join(" · ");
+  const tokenTitle = `${Number(rival.tokens) || 0} tokens · ${Number(rival.live) || 0} live · ${Number(rival.thin) || 0} thin · ${Number(rival.rugged) || 0} rugged · ${Number(rival.unlisted) || 0} no pool`;
+  return `<tr>
+    <td>
+      <div class="rival-id" title="${esc(rival.notes || rival.address)}">
+        <i class="swatch" style="background:${esc(rival.color)}"></i>
+        <div>
+          <div class="name">${esc(rival.label)} ${Number(rival.enabled) === 0 ? `<span class="pill drained">paused</span>` : ""}</div>
+          <div class="addr">${esc(shortAddr(rival.address))} ${copyIcon(rival.address)}</div>
         </div>
-        <b class="scan-pct">${percent}%</b>
-        <span class="scan-eta">${esc(rival.scan_eta || "")}</span>
       </div>
-      <div class="scan-detail">${esc(rival.scan_detail || "")}</div>
-      <div class="muted scan-note">${esc(scanNote(rival))}</div>
-    </div>
-  </article>`;
+    </td>
+    <td class="num wait">${esc(Number(rival.waiting || 0).toLocaleString())}</td>
+    <td class="num queue">${esc(Number(rival.queued || 0).toLocaleString())}</td>
+    <td class="num live">${esc(Number(rival.live || 0).toLocaleString())}</td>
+    <td class="num thin">${esc(Number(rival.thin || 0).toLocaleString())}</td>
+    <td class="num rug">${esc(Number(rival.rugged || 0).toLocaleString())}</td>
+    <td class="num" title="${esc(tokenTitle)}">${esc(Number(rival.tokens || 0).toLocaleString())}</td>
+    <td class="num">${dayCell(rival.day)}</td>
+    <td>
+      <div class="scan-cell" data-rival-card="${rival.id}" title="${esc(scanTitle)}">
+        <div class="scan-row">
+          <div class="scan-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}" aria-label="${esc(rival.label)} scan progress">
+            <div class="scan-fill ${percent >= 100 ? "done" : ""}" style="width:${percent}%"></div>
+          </div>
+          <b class="scan-pct">${percent}%</b>
+        </div>
+        <div class="scan-meta"><span class="scan-eta">${esc(rival.scan_eta || "")}</span><span class="scan-detail">${esc(rival.scan_detail || "")}</span></div>
+        <div class="scan-note">${esc(scanNote(rival))}</div>
+      </div>
+    </td>
+    <td>
+      <div class="mini-actions">
+        <button class="switch ${Number(rival.enabled) === 0 ? "" : "on"}" type="button" data-act="toggle-rival" data-id="${rival.id}" aria-pressed="${Number(rival.enabled) === 0 ? "false" : "true"}" aria-label="${Number(rival.enabled) === 0 ? "Enable rival" : "Disable rival"}" title="${Number(rival.enabled) === 0 ? "Off" : "On"}"><span></span></button>
+        <button class="btn" data-act="scan" data-id="${rival.id}" ${scanning() ? "disabled" : ""}>Scan</button>
+        ${iconAction({ kind: "edit", label: "Edit", act: "edit", id: rival.id })}
+        ${iconAction({ kind: "delete", label: "Delete", act: "remove", id: rival.id })}
+      </div>
+    </td>
+  </tr>`;
 }
 
 function scanPercentOf(rival) {
