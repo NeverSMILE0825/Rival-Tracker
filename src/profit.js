@@ -1,6 +1,9 @@
 import {
   getToken,
   listCreationSwaps,
+  nextUnlistedLiquidity,
+  noteLiquidityAdded,
+  saveLiquidityCursor,
   listProfitPairs,
   missingSwapTargets,
   nextProfitToken,
@@ -319,6 +322,7 @@ async function measureOne(token) {
     const trace = await traceSwap(row.tx_hash);
     const pairs = listProfitPairs(token.address);
     const result = swapFromTrace(trace, token.address, pairs);
+    if (result.setup) noteLiquidityAdded(token.address);
     saveSwapMeasure(token.address, row.tx_hash, result.side, result.wei.toString());
   } catch (error) {
     if (limited(error)) throw error;
@@ -355,7 +359,75 @@ function writeTotals(token, head, done) {
   noteIncome(token.address);
 }
 
+function receiptAdded(receipt) {
+  for (const log of receipt?.logs || []) {
+    const topic = lower(log.topics?.[0]);
+    if (ADD_TOPICS.has(topic) || LIQUIDITY_TOPICS.has(topic)) return true;
+    if (topic === V4_MODIFY && signedWord(log.data, 2) !== 0n) return true;
+  }
+  return false;
+}
+
+async function scanLiquidityAdd() {
+  const token = nextUnlistedLiquidity(nowSec());
+  if (!token) return false;
+  const head = await headBlock();
+  const created = Number(token.created_block) || 0;
+  const young = (Number(token.created_at) || 0) >= nowSec() - 12 * 3600;
+  const origin = created > 1 && created <= head ? created : Math.max(1, head - 2000);
+  let cursor = Number(token.liquidity_block) || 0;
+  if (!cursor || cursor < origin - 1) cursor = origin - 1;
+  const stop = young ? head : Math.min(head, origin + 12000);
+  if (cursor >= stop) {
+    saveLiquidityCursor(token.address, stop, true);
+    return false;
+  }
+  let span = Math.max(1, Math.min(4000, stop - cursor));
+  while (span >= 1) {
+    const from = cursor + 1;
+    const to = Math.min(stop, from + span - 1);
+    try {
+      const logs = await tokenLogs(token.address, from, to);
+      const txs = [];
+      const seen = new Set();
+      for (const log of logs) {
+        const hash = lower(log.transactionHash);
+        if (!hash || seen.has(hash)) continue;
+        seen.add(hash);
+        txs.push({ hash, block: Number(BigInt(log.blockNumber || "0x0")) });
+      }
+      const batch = txs.slice(0, 8);
+      for (const tx of batch) {
+        const receipt = await readRpc("eth_getTransactionReceipt", [tx.hash], 12000);
+        if (receiptAdded(receipt)) {
+          const changed = noteLiquidityAdded(token.address);
+          saveLiquidityCursor(token.address, head, true);
+          if (changed) console.log("liquidity add", token.symbol || token.address);
+          return true;
+        }
+      }
+      const covered = txs.length > 8 && batch[7]?.block ? batch[7].block - 1 : to;
+      saveLiquidityCursor(token.address, Math.max(cursor, covered), covered >= stop);
+      return true;
+    } catch (error) {
+      if (!limited(error) && span > 1) {
+        span = Math.max(1, Math.floor(span / 4));
+        continue;
+      }
+      throw error;
+    }
+  }
+  return false;
+}
+
+let profitTurns = 0;
+
 async function step() {
+  profitTurns += 1;
+  if (profitTurns % 2 === 0 && await scanLiquidityAdd()) {
+    await sleep(250);
+    return;
+  }
   if (await repairOneSetup()) {
     await sleep(200);
     return;
@@ -397,6 +469,7 @@ async function repairOneSetup() {
     const trace = await traceSwap(row.tx_hash);
     const result = swapFromTrace(trace, row.token_address, listProfitPairs(row.token_address));
     if (result.setup) {
+      noteLiquidityAdded(row.token_address);
       saveSwapMeasure(row.token_address, row.tx_hash, "", "0");
       const token = getToken(row.token_address);
       if (token) writeTotals(token, Number(token.profit_block) || 0, Boolean(token.profit_checked_at));
@@ -429,6 +502,7 @@ async function repairCreationSwaps() {
     try {
       const trace = await traceSwap(row.tx_hash);
       const result = swapFromTrace(trace, row.token_address, listProfitPairs(row.token_address));
+      if (result.setup) noteLiquidityAdded(row.token_address);
       saveSwapMeasure(row.token_address, row.tx_hash, result.side, result.wei.toString());
       tokens.add(row.token_address);
     } catch (error) {

@@ -829,11 +829,36 @@ for (const [name, definition] of [
   ["gmgn_checked_at", "INTEGER"],
   ["income_level", "INTEGER"],
   ["income_mark", "TEXT"],
+  ["liquidity_added", "INTEGER NOT NULL DEFAULT 0"],
+  ["liquidity_block", "INTEGER"],
+  ["liquidity_checked_at", "INTEGER"],
 ]) {
   if (!tokenColumns.some((column) => column.name === name)) {
     db.exec(`ALTER TABLE tokens ADD COLUMN ${name} ${definition}`);
   }
 }
+const liquidityFloor = Number(db.prepare("SELECT value FROM settings WHERE key = 'rugLiquidityUsd'").get()?.value) || 1500;
+db.prepare(
+  `UPDATE tokens SET liquidity_added = 1
+   WHERE IFNULL(liquidity_added, 0) = 0
+     AND (
+       IFNULL(pair_address, '') != ''
+       OR IFNULL(pair_created_at, 0) > 0
+       OR IFNULL(peak_liquidity_usd, 0) > 0
+       OR liquidity_usd IS NOT NULL
+       OR address IN (SELECT token_address FROM token_pairs)
+     )`,
+).run();
+db.prepare(
+  `UPDATE tokens SET status = 'rugged'
+   WHERE liquidity_added = 1 AND status = 'unlisted'
+     AND IFNULL(peak_liquidity_usd, 0) >= ?
+     AND (liquidity_usd IS NULL OR liquidity_usd < ?)`,
+).run(liquidityFloor, liquidityFloor * 0.25);
+db.prepare(
+  `UPDATE tokens SET status = 'thin'
+   WHERE liquidity_added = 1 AND status = 'unlisted'`,
+).run();
 for (const [name, definition] of [
   ["profit_wei", "TEXT"],
   ["profit_buys", "INTEGER"],
@@ -1636,6 +1661,41 @@ export function saveTokenAth(address, ath) {
     Number.isFinite(value) && value > 0 ? value : null,
     nowSec(),
     String(address).toLowerCase(),
+  );
+}
+
+export function noteLiquidityAdded(address) {
+  const key = String(address || "").toLowerCase();
+  const row = db.prepare("SELECT status FROM tokens WHERE address = ?").get(key);
+  if (!row) return false;
+  db.prepare(
+    `UPDATE tokens
+     SET liquidity_added = 1,
+         status = CASE WHEN status = 'unlisted' THEN 'thin' ELSE status END
+     WHERE address = ?`,
+  ).run(key);
+  return row.status === "unlisted";
+}
+
+export function nextUnlistedLiquidity(now) {
+  return db.prepare(
+    `SELECT * FROM tokens
+     WHERE status = 'unlisted' AND IFNULL(liquidity_added, 0) = 0
+       AND (
+         IFNULL(liquidity_checked_at, 0) = 0
+         OR (IFNULL(created_at, 0) >= ? AND liquidity_checked_at <= ?)
+         OR liquidity_checked_at <= ?
+       )
+     ORDER BY COALESCE(liquidity_checked_at, 0) ASC, COALESCE(created_at, 0) DESC
+     LIMIT 1`,
+  ).get(now - 12 * 3600, now - 90, now - 2 * 3600);
+}
+
+export function saveLiquidityCursor(address, block, done) {
+  db.prepare("UPDATE tokens SET liquidity_block = ?, liquidity_checked_at = ? WHERE address = ?").run(
+    Number(block) || 0,
+    done ? nowSec() : null,
+    String(address || "").toLowerCase(),
   );
 }
 

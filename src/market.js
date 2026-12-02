@@ -1,4 +1,4 @@
-import { getSettings, getToken, listTokenAddresses, replaceTokenPairs, setTokenBanner, updateTokenMarket } from "./db.js";
+import { getSettings, getToken, listTokenAddresses, noteLiquidityAdded, replaceTokenPairs, setTokenBanner, updateTokenMarket } from "./db.js";
 import { fetchAlikePools, fetchPairSwaps, pickMainV4, quoteScore } from "./v4pools.js";
 import { nowSec, sleep } from "./util.js";
 
@@ -32,7 +32,6 @@ function exchangeLabel(pair) {
 }
 
 function pairStatus(liquidity, threshold) {
-  if (!(liquidity > 0)) return "unlisted";
   if (liquidity >= threshold) return "live";
   return "thin";
 }
@@ -217,6 +216,7 @@ async function rememberLaunchMarket(token, pairs) {
   if (!records.length) return;
   const enriched = await attachV4Pairs(token, records, threshold);
   replaceTokenPairs(token, enriched);
+  noteLiquidityAdded(token);
   const winner = displayPair(enriched);
   if (!winner) return;
   const previousPeak = Number(existing.peak_liquidity_usd) || 0;
@@ -478,8 +478,20 @@ async function refreshMarketsNow(addresses, options = {}) {
     for (const address of chunk) {
       const existing = getToken(address);
       if (!existing) continue;
-      const records = await attachV4Pairs(address, grouped.get(address) || [], threshold);
-      replaceTokenPairs(address, records);
+      const found = grouped.get(address) || [];
+      const records = await attachV4Pairs(address, found, threshold);
+      const pooled = Number(existing.liquidity_added) === 1 || Boolean(existing.pair_address) || Number(existing.pair_created_at) > 0;
+      if (!records.length && pooled) {
+        if (existing.status === "unlisted") noteLiquidityAdded(address);
+        updated += 1;
+        continue;
+      }
+      if (records.length) {
+        replaceTokenPairs(address, records);
+        noteLiquidityAdded(address);
+      } else {
+        replaceTokenPairs(address, records);
+      }
       const winner = displayPair(records);
       const previousPeak = Number(existing.peak_liquidity_usd) || 0;
       const v4 = String(winner?.label || "").toLowerCase() === "v4";
