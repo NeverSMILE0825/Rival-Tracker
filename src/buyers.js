@@ -203,6 +203,7 @@ export function tradesFromTrace(trace, { hash, blockNumber, buyers, tokens, ethU
       tokenSymbol: token.symbol || "",
       tokenName: token.name || "",
       tokenCreatedAt: Number(token.created_at) || 0,
+      tokenAddedAt: Number(token.liquidity_added_at) || 0,
     });
   }
   return trades;

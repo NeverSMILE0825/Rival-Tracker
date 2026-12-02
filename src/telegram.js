@@ -52,6 +52,7 @@ export async function notifyLaunch(launch) {
     const market = launch.market || (await within(lookupLaunchMarket(launch.address).catch(() => null), 700));
     const links = tokenLinks(launch.address, launch.deployer, market);
     const when = launchedAt || market?.pairCreatedAt || 0;
+    const addedAt = await addedAtFor(launch.address);
     const text = caption({
       emoji: "🚀",
       title: "NEW LAUNCH",
@@ -60,6 +61,7 @@ export async function notifyLaunch(launch) {
       market,
       age: ageLabel(when),
       eventAt: when,
+      addedAt,
       detectedAt,
       rank: market?.rank,
       rival: launch.rival || "unknown",
@@ -120,6 +122,7 @@ export async function notifyPaid(payment) {
   const kind = paidKind(payment);
   const when = Number(payment.paid_at) || Number(payment.pair_created_at) || Number(payment.created_at) || 0;
   const detectedAt = Number(payment.detected_at) || nowSec();
+  const addedAt = await addedAtFor(payment.token_address);
   const text = caption({
     emoji: kind.emoji,
     title: kind.title,
@@ -137,6 +140,7 @@ export async function notifyPaid(payment) {
       : payment,
     age: ageLabel(when),
     eventAt: when,
+    addedAt,
     detectedAt,
     rank: payment.rank,
     rival,
@@ -178,6 +182,7 @@ export async function notifyGmgn(activity) {
   const detectedAt = Number(activity.detected_at) || nowSec();
   const anchor = Number(activity.anchor_at) || 0;
   const eventAt = anchor && detectedAt - anchor <= 90 ? anchor : detectedAt;
+  const addedAt = await addedAtFor(address);
   const fundings = listFundingsForDeployer(activity.deployer);
   const links = tokenLinks(address, activity.deployer, {
     pairAddress: activity.pair_address,
@@ -195,6 +200,7 @@ export async function notifyGmgn(activity) {
     market: activity,
     age: ageLabel(launched),
     eventAt,
+    addedAt,
     detectedAt,
     rival: fundings[0]?.label || rivalLabel(activity.deployer),
     address,
@@ -231,6 +237,7 @@ export async function notifyIncome(token, line) {
   const address = String(token.address || "").toLowerCase();
   const created = incomeCreatedAt(token);
   const incomeAt = nowSec();
+  const addedAt = await addedAtFor(address);
   const links = tokenLinks(address, token.deployer, {
     pairAddress: token.pair_address,
     dextoolsUrl: token.dextools_url,
@@ -251,6 +258,7 @@ export async function notifyIncome(token, line) {
     `📈 +${esc(formatEth(token.profit_wei))} ETH · 🛒 ${buys} ${buys === 1 ? "buy" : "buys"} + ${sells} ${sells === 1 ? "sell" : "sells"}`,
     `💰 MC ${money(token.market_cap)} · 💧 Liq ${money(token.liquidity_usd)}${move ? ` · 📈 24h ${move}` : ""}`,
     created ? `🕐 Created ${eventStamp(created)}` : "",
+    addedAt ? `💧 Added ${eventStamp(addedAt)}` : "",
     `💵 Income ${eventStamp(incomeAt)}${gap ? ` · ${gap}` : ""}`,
     `👤 ${esc(incomeRival(token.deployer))}`,
     `📋 <code>${esc(address)}</code>`,
@@ -488,6 +496,7 @@ async function sendBuyerTrades(trades) {
   for (const trade of trades) {
     const liveCap = resolved.get(String(trade.tokenAddress || "").toLowerCase());
     if (liveCap > 0) trade.marketCap = liveCap;
+    if (!Number(trade.tokenAddedAt)) trade.tokenAddedAt = await addedAtFor(trade.tokenAddress);
     if (trade.buyerId && trade.tokenAddress) {
       trade.position = buyerTokenPosition(trade.buyerId, trade.tokenAddress, trade.txHash);
       trade.pairAddress = mainTokenPair(trade.tokenAddress);
@@ -596,6 +605,7 @@ function buyerMessage(trade, zone) {
     positionLine(trade.position),
     when ? `🕐 ${esc(formatKst(when, zone))} ${zoneLabel}` : "",
     created ? `🆕 Created ${esc(formatKst(created, zone))} ${zoneLabel}` : "",
+    Number(trade.tokenAddedAt) ? `💧 Added ${esc(formatKst(trade.tokenAddedAt, zone))} ${zoneLabel}` : "",
     created && when ? `⏱ ${side === "SELL" ? "Sell" : "Buy"} ${afterCreation(when - created)}` : "",
     lag ? `⚡️ Detected in ${esc(lag)}` : "",
     `👤 ${esc(who)}`,
@@ -968,6 +978,7 @@ function caption(info) {
     `💰 MC ${cap} · 💧 Liq ${liq}${info.age ? ` · 🕐 ${esc(info.age)}` : ""}`,
     [move ? `📈 24h ${move}` : "", rank].filter(Boolean).join(" · "),
     clock ? `🕐 Event ${esc(clock)}` : "",
+    info.addedAt ? `💧 Added ${esc(eventStamp(info.addedAt))}` : "",
     lag ? `⚡️ Detected in ${esc(lag)}` : "",
     info.rival ? `👤 ${esc(info.rival)}` : "",
     info.address ? `📋 <code>${esc(info.address)}</code>` : "",
@@ -979,6 +990,17 @@ function caption(info) {
 function eventStamp(unix) {
   if (!unix) return "";
   return `${formatKst(unix, 9)} UTC+9`;
+}
+
+async function addedAtFor(address) {
+  const known = Number(getToken(address)?.liquidity_added_at) || 0;
+  if (known) return known;
+  try {
+    const { stampCreationAdd } = await import("./profit.js");
+    return (await within(stampCreationAdd(address), 1500)) || Number(getToken(address)?.liquidity_added_at) || 0;
+  } catch {
+    return Number(getToken(address)?.liquidity_added_at) || 0;
+  }
 }
 
 function clockInUtc9(captionText, eventAt) {
@@ -1242,6 +1264,7 @@ async function refreshAlertBanner(address) {
       market: token,
       age: ageLabel(launchedAt),
       eventAt: launchedAt,
+      addedAt: Number(token.liquidity_added_at) || 0,
       detectedAt: Number(row.created_at) || launchedAt,
       rival,
       address: token.address,

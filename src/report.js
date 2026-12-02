@@ -12,7 +12,7 @@ import {
 } from "./db.js";
 import { narrativeKeys } from "./narrative.js";
 import { sendTelegram } from "./telegram.js";
-import { formatEth, nowSec, sleep, zonedUnix } from "./util.js";
+import { formatEth, formatKst, nowSec, sleep, zonedUnix } from "./util.js";
 
 const ZONE = 9;
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -210,7 +210,14 @@ function top(rows, count, score) {
 function tokenLine(token, detail) {
   const who = rivalsOf(token);
   const state = statusWord(token.status);
-  const parts = [`$${esc(symbol(token))}`, who ? esc(who) : "", detail, state ? esc(state) : ""].filter(Boolean);
+  const added = Number(token.liquidity_added_at) || 0;
+  const parts = [
+    `$${esc(symbol(token))}`,
+    who ? esc(who) : "",
+    detail,
+    state ? esc(state) : "",
+    added ? `Added ${formatKst(added, ZONE)} UTC+9` : "",
+  ].filter(Boolean);
   return parts.join(" · ");
 }
 

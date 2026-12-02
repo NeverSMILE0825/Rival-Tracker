@@ -446,7 +446,7 @@ END`;
 
 const REPORT_TOKEN_COLUMNS = `t.address, t.symbol, t.name, t.status, t.dex, t.market_cap, t.liquidity_usd,
   t.volume_24h, t.price_change_24h, t.txns_24h, t.ath_market_cap, t.profit_wei, t.profit_buys, t.profit_sells,
-  t.gmgn_launchpad, t.gmgn_stage, t.created_at, t.created_block, t.pair_created_at`;
+  t.gmgn_launchpad, t.gmgn_stage, t.created_at, t.created_block, t.pair_created_at, t.liquidity_added_at`;
 
 export function reportLaunches(from, to) {
   return db
@@ -571,7 +571,7 @@ export function deleteBuyer(id) {
 }
 
 export function listTrackedTokens() {
-  return db.prepare("SELECT address, symbol, name, decimals, market_cap, created_at FROM tokens").all();
+  return db.prepare("SELECT address, symbol, name, decimals, market_cap, created_at, liquidity_added_at FROM tokens").all();
 }
 
 export function saveBuyerTrades(rows) {
@@ -832,6 +832,9 @@ for (const [name, definition] of [
   ["liquidity_added", "INTEGER NOT NULL DEFAULT 0"],
   ["liquidity_block", "INTEGER"],
   ["liquidity_checked_at", "INTEGER"],
+  ["liquidity_added_at", "INTEGER"],
+  ["liquidity_time_block", "INTEGER"],
+  ["liquidity_time_checked_at", "INTEGER"],
 ]) {
   if (!tokenColumns.some((column) => column.name === name)) {
     db.exec(`ALTER TABLE tokens ADD COLUMN ${name} ${definition}`);
@@ -1664,17 +1667,44 @@ export function saveTokenAth(address, ath) {
   );
 }
 
-export function noteLiquidityAdded(address) {
+export function noteLiquidityAdded(address, addedAt = 0) {
   const key = String(address || "").toLowerCase();
-  const row = db.prepare("SELECT status FROM tokens WHERE address = ?").get(key);
+  const row = db.prepare("SELECT status, liquidity_added_at FROM tokens WHERE address = ?").get(key);
   if (!row) return false;
+  const stamp = Number(addedAt) || 0;
+  const previous = Number(row.liquidity_added_at) || 0;
+  const next = stamp > 0 && (!previous || stamp < previous) ? stamp : previous;
   db.prepare(
     `UPDATE tokens
      SET liquidity_added = 1,
+         liquidity_added_at = CASE WHEN ? > 0 THEN ? ELSE liquidity_added_at END,
          status = CASE WHEN status = 'unlisted' THEN 'thin' ELSE status END
      WHERE address = ?`,
-  ).run(key);
+  ).run(next, next, key);
   return row.status === "unlisted";
+}
+
+export function nextAddTime(now) {
+  return db.prepare(
+    `SELECT * FROM tokens
+     WHERE liquidity_added = 1
+       AND IFNULL(liquidity_added_at, 0) = 0
+       AND IFNULL(liquidity_time_block, 0) >= 0
+       AND (
+         IFNULL(liquidity_time_checked_at, 0) = 0
+         OR liquidity_time_checked_at <= ?
+       )
+     ORDER BY COALESCE(liquidity_time_checked_at, 0) ASC, COALESCE(created_at, 0) DESC
+     LIMIT 1`,
+  ).get(now);
+}
+
+export function saveAddTime(address, block, checkedAt) {
+  db.prepare("UPDATE tokens SET liquidity_time_block = ?, liquidity_time_checked_at = ? WHERE address = ?").run(
+    Number(block) || 0,
+    Number(checkedAt) || null,
+    String(address || "").toLowerCase(),
+  );
 }
 
 export function nextUnlistedLiquidity(now) {

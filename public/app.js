@@ -795,17 +795,18 @@ function viewTokens() {
     ${dataTable(
       [
         { label: "Status", key: "status", type: "text", width: "7%" },
-        { label: "Token", key: "symbol", type: "text", width: "13%" },
-        { label: "Rival", key: "rival", type: "text", width: "7%" },
-        { label: `Launched (${zoneLabel()})`, key: "launched", type: "number", width: "13%" },
+        { label: "Token", key: "symbol", type: "text", width: "7%" },
+        { label: "Rival", key: "rival", type: "text", width: "5%" },
+        { label: `Launched (${zoneLabel()})`, key: "launched", type: "number", width: "12%" },
+        { label: `Added (${zoneLabel()})`, key: "added", type: "number", width: "12%" },
         { label: "Liquidity", key: "liquidity", type: "number", align: "right", width: "7%" },
-        { label: "MCap", key: "mcap", type: "number", align: "right", width: "6%" },
+        { label: "MCap", key: "mcap", type: "number", align: "right", width: "5%" },
         { label: "ATH", key: "ath", type: "number", align: "right", width: "6%" },
         { label: "Profit", key: "profit", type: "number", align: "right", width: "14%" },
-        { label: "24h", key: "change", type: "number", align: "right", width: "7%" },
+        { label: "24h", key: "change", type: "number", align: "right", width: "6%" },
         { label: "Total tx", key: "txTotal", type: "number", align: "right", width: "6%" },
         { label: "24h tx", key: "tx24h", type: "number", align: "right", width: "5%" },
-        { label: "Paid", key: "paid", type: "number", width: "9%" },
+        { label: "Paid", key: "paid", type: "number", width: "8%" },
       ],
       displayTokenRows(),
       tokenRow,
@@ -966,6 +967,7 @@ function tokenRow(token) {
     <td class="token-cell"><span class="token-line">${tokenThumb(token)}<span class="token-name"><b>${esc(token.symbol)}</b> <span class="muted">(${esc(token.name)})</span>${exchange}</span></span></td>
     <td>${esc(token.rival)}</td>
     <td>${esc(formatKst(token.launched, true))}</td>
+    <td>${esc(formatKst(token.added, true))}</td>
     <td class="num">${esc(formatUsd(token.liquidity))}</td>
     <td class="num">${esc(formatUsd(token.mcap))}</td>
     <td class="num" title="${esc(exactUsd(token.ath))}">${esc(formatUsd(token.ath))}</td>
@@ -1019,6 +1021,7 @@ function displayTokenRows() {
         banner: token.banner_url || "",
         rival: rivalLabel(token.fundings),
         launched: launchStamp(token.created_at, token.created_block, pair.pair_created_at || token.pair_created_at),
+        added: numberOrNull(token.liquidity_added_at),
         liquidity: numberOrNull(pair.liquidity_usd),
         mcap: numberOrNull(pair.market_cap),
         ath: numberOrNull(token.ath_market_cap),
@@ -1098,6 +1101,7 @@ function sortValue(row, key) {
   if (key === "symbol") return row.symbol || "";
   if (key === "rival") return row.rival || "";
   if (key === "launched") return numberOrNull(row.launched);
+  if (key === "added") return numberOrNull(row.added);
   if (key === "liquidity") return row.liquidity;
   if (key === "mcap") return row.mcap;
   if (key === "ath") return row.ath;
@@ -4504,6 +4508,7 @@ function paintDrawer() {
       <div class="kv">
         <span>24h volume</span><div>${esc(formatUsd(token.volume_24h))}</div>
         <span>Launched</span><div>${esc(formatKst(launchedAt(token)))} ${zoneLabel()}</div>
+        <span>Liquidity added</span><div>${token.liquidity_added_at ? `${esc(formatKst(token.liquidity_added_at))} ${zoneLabel()}` : "—"}</div>
         <span>Contract</span><div>${esc(formatKst(token.created_at))} ${zoneLabel()}</div>
         <span>Rival</span><div>${esc(rivalLabel(token.fundings))}</div>
         <span>Creator</span><div class="addr">${esc(token.deployer)}</div>

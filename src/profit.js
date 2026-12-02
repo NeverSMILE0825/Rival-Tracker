@@ -1,8 +1,10 @@
 import {
   getToken,
   listCreationSwaps,
+  nextAddTime,
   nextUnlistedLiquidity,
   noteLiquidityAdded,
+  saveAddTime,
   saveLiquidityCursor,
   listProfitPairs,
   missingSwapTargets,
@@ -359,6 +361,8 @@ function writeTotals(token, head, done) {
   noteIncome(token.address);
 }
 
+const blockTimes = new Map();
+
 function receiptAdded(receipt) {
   for (const log of receipt?.logs || []) {
     const topic = lower(log.topics?.[0]);
@@ -366,6 +370,63 @@ function receiptAdded(receipt) {
     if (topic === V4_MODIFY && signedWord(log.data, 2) !== 0n) return true;
   }
   return false;
+}
+
+function coveredThrough(txs, checked, to) {
+  if (txs.length <= checked) return to;
+  const last = txs[checked - 1]?.block || 0;
+  if (!last) return to;
+  return last;
+}
+
+function receiptBatch(txs) {
+  const batch = txs.slice(0, 8);
+  const block = batch[batch.length - 1]?.block || 0;
+  if (!block) return batch;
+  while (batch.length < txs.length && batch.length < 40 && txs[batch.length]?.block === block) batch.push(txs[batch.length]);
+  return batch;
+}
+
+function receiptAddBlock(receipt) {
+  for (const log of receipt?.logs || []) {
+    const topic = lower(log.topics?.[0]);
+    const added = ADD_TOPICS.has(topic) || (topic === V4_MODIFY && signedWord(log.data, 2) > 0n);
+    if (!added) continue;
+    const block = Number(BigInt(log.blockNumber || receipt.blockNumber || "0x0"));
+    if (block) return block;
+  }
+  return 0;
+}
+
+async function blockTime(block) {
+  const key = Number(block) || 0;
+  if (!key) return 0;
+  if (blockTimes.has(key)) return blockTimes.get(key);
+  const result = await readRpc("eth_getBlockByNumber", [hexBlock(key), false], 12000);
+  const stamp = Number(BigInt(result?.timestamp || "0x0"));
+  if (stamp) blockTimes.set(key, stamp);
+  return stamp;
+}
+
+function addOrigin(token, head) {
+  const created = Number(token.created_block) || 0;
+  if (created > 1 && created <= head) return created;
+  const at = Number(token.created_at) || Number(token.pair_created_at) || 0;
+  if (at) return Math.max(1, head - Math.ceil(Math.max(0, nowSec() - at) / 12) - 30);
+  return Math.max(1, head - 2000);
+}
+
+function addStop(token, head, origin) {
+  const young = (Number(token.created_at) || 0) >= nowSec() - 12 * 3600;
+  if (young) return head;
+  let stop = Math.min(head, origin + 50000);
+  const createdAt = Number(token.created_at) || 0;
+  const pairAt = Number(token.pair_created_at) || 0;
+  const created = Number(token.created_block) || 0;
+  if (pairAt > createdAt && created > 1) {
+    stop = Math.min(head, Math.max(stop, created + Math.ceil((pairAt - createdAt) / 12) + 500));
+  }
+  return stop;
 }
 
 async function scanLiquidityAdd() {
@@ -396,17 +457,19 @@ async function scanLiquidityAdd() {
         seen.add(hash);
         txs.push({ hash, block: Number(BigInt(log.blockNumber || "0x0")) });
       }
-      const batch = txs.slice(0, 8);
+      const batch = receiptBatch(txs);
       for (const tx of batch) {
         const receipt = await readRpc("eth_getTransactionReceipt", [tx.hash], 12000);
-        if (receiptAdded(receipt)) {
-          const changed = noteLiquidityAdded(token.address);
+        const addedBlock = receiptAddBlock(receipt);
+        if (addedBlock || receiptAdded(receipt)) {
+          const stamp = addedBlock ? await blockTime(addedBlock) : 0;
+          const changed = noteLiquidityAdded(token.address, stamp);
           saveLiquidityCursor(token.address, head, true);
           if (changed) console.log("liquidity add", token.symbol || token.address);
           return true;
         }
       }
-      const covered = txs.length > 8 && batch[7]?.block ? batch[7].block - 1 : to;
+      const covered = coveredThrough(txs, batch.length, to);
       saveLiquidityCursor(token.address, Math.max(cursor, covered), covered >= stop);
       return true;
     } catch (error) {
@@ -420,11 +483,90 @@ async function scanLiquidityAdd() {
   return false;
 }
 
+async function scanLiquidityTime() {
+  const token = nextAddTime(nowSec());
+  if (!token) return false;
+  const head = await headBlock();
+  const young = (Number(token.created_at) || 0) >= nowSec() - 12 * 3600;
+  const origin = addOrigin(token, head);
+  let cursor = Number(token.liquidity_time_block) || 0;
+  if (!cursor || cursor < origin - 1) cursor = origin - 1;
+  const stop = addStop(token, head, origin);
+  if (cursor >= stop) {
+    saveAddTime(token.address, young ? stop : -1, nowSec());
+    return false;
+  }
+  let span = Math.max(1, Math.min(4000, stop - cursor));
+  while (span >= 1) {
+    const from = cursor + 1;
+    const to = Math.min(stop, from + span - 1);
+    try {
+      const logs = await tokenLogs(token.address, from, to);
+      const txs = [];
+      const seen = new Set();
+      for (const log of logs) {
+        const hash = lower(log.transactionHash);
+        if (!hash || seen.has(hash)) continue;
+        seen.add(hash);
+        txs.push({ hash, block: Number(BigInt(log.blockNumber || "0x0")) });
+      }
+      const batch = receiptBatch(txs);
+      for (const tx of batch) {
+        const receipt = await readRpc("eth_getTransactionReceipt", [tx.hash], 12000);
+        const addedBlock = receiptAddBlock(receipt);
+        if (!addedBlock) continue;
+        const stamp = await blockTime(addedBlock);
+        if (stamp) {
+          noteLiquidityAdded(token.address, stamp);
+          saveAddTime(token.address, addedBlock, nowSec());
+          console.log("liquidity time", token.symbol || token.address);
+          return true;
+        }
+      }
+      const covered = coveredThrough(txs, batch.length, to);
+      saveAddTime(token.address, Math.max(cursor, covered), nowSec());
+      return true;
+    } catch (error) {
+      if (!limited(error) && span > 1) {
+        span = Math.max(1, Math.floor(span / 4));
+        continue;
+      }
+      throw error;
+    }
+  }
+  return false;
+}
+
+export async function stampCreationAdd(address) {
+  const token = getToken(address);
+  const known = Number(token?.liquidity_added_at) || 0;
+  if (!token || known) return known;
+  const hash = lower(token.created_tx);
+  if (!/^0x[a-f0-9]{64}$/.test(hash)) return 0;
+  const receipt = await readRpc("eth_getTransactionReceipt", [hash], 8000);
+  const block = receiptAddBlock(receipt);
+  if (!block) return 0;
+  const stamp = await blockTime(block);
+  if (stamp) noteLiquidityAdded(token.address, stamp);
+  return stamp || 0;
+}
+
 let profitTurns = 0;
 
 async function step() {
   profitTurns += 1;
-  if (profitTurns % 2 === 0 && await scanLiquidityAdd()) {
+  if (profitTurns % 4 === 0) {
+    let stamped = false;
+    for (let pass = 0; pass < 3; pass += 1) {
+      if (!(await scanLiquidityTime())) break;
+      stamped = true;
+    }
+    if (stamped) {
+      await sleep(250);
+      return;
+    }
+  }
+  if (profitTurns % 4 === 2 && await scanLiquidityAdd()) {
     await sleep(250);
     return;
   }
