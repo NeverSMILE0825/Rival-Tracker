@@ -149,6 +149,7 @@ async function inspectLaunchCandidates(jobs) {
         throw retryError;
       }
     }
+    const checks = [];
     for (const job of slice) {
       const receipt = receipts.get(job.hash);
       if (!receipt || (receipt.status && BigInt(receipt.status) === 0n)) continue;
@@ -156,26 +157,34 @@ async function inspectLaunchCandidates(jobs) {
       if (receipt.contractAddress) candidates.add(String(receipt.contractAddress).toLowerCase());
       for (const address of candidates) {
         if (!/^0x[a-f0-9]{40}$/.test(address) || QUOTES.has(address) || hasEvent("launch", address)) continue;
+        checks.push({ address, job });
+      }
+    }
+    let cursor = 0;
+    await Promise.all(Array.from({ length: Math.min(4, checks.length) }, async () => {
+      while (cursor < checks.length) {
+        const check = checks[cursor];
+        cursor += 1;
         let prior = "0x";
         try {
-          prior = await codeAt(address, job.blockNumber - 1);
+          prior = await codeAt(check.address, check.job.blockNumber - 1);
         } catch (error) {
           console.error("launch code", error.message);
           continue;
         }
         if (prior && prior !== "0x") continue;
-        const meta = await readTokenMeta(address);
+        const meta = await readTokenMeta(check.address);
         if (!meta) continue;
         publishChainLaunch({
-          address,
+          address: check.address,
           meta,
-          watcher: job.watcher,
-          timestamp: job.timestamp,
-          blockNumber: job.blockNumber,
-          hash: job.hash,
+          watcher: check.job.watcher,
+          timestamp: check.job.timestamp,
+          blockNumber: check.job.blockNumber,
+          hash: check.job.hash,
         });
       }
-    }
+    }));
   }
 }
 
@@ -193,8 +202,14 @@ async function pollLaunchBlocks() {
   if (!launchWatchers.size || head - launchCursor <= 2) refreshLaunchWatchers();
   if (launchCursor >= head) return false;
   const end = Math.min(head, launchCursor + (head - launchCursor > 2 ? 4 : 2));
-  for (let blockNumber = launchCursor + 1; blockNumber <= end; blockNumber += 1) {
-    const block = await liveGetBlock(blockNumber);
+  const numbers = [];
+  for (let blockNumber = launchCursor + 1; blockNumber <= end; blockNumber += 1) numbers.push(blockNumber);
+  const loaded = await Promise.all(numbers.map(async (blockNumber) => ({
+    blockNumber,
+    block: await liveGetBlock(blockNumber).catch(() => null),
+  })));
+  for (const item of loaded) {
+    const { blockNumber, block } = item;
     if (!block?.transactions) return false;
     const timestamp = Number(BigInt(block.timestamp || "0x0"));
     for (const tx of block.transactions) {

@@ -54,15 +54,72 @@ function hexBlock(number) {
   return `0x${Number(number).toString(16)}`;
 }
 
+function padTopic(address) {
+  return `0x${String(address).slice(2).toLowerCase().padStart(64, "0")}`;
+}
+
+async function getLogs(filter) {
+  const logs = await rpc("eth_getLogs", [filter]);
+  return Array.isArray(logs) ? logs : [];
+}
+
 async function tokenLogs(addresses, fromBlock, toBlock) {
   if (!addresses.length) return [];
-  const logs = await rpc("eth_getLogs", [{
-    fromBlock: hexBlock(fromBlock),
-    toBlock: hexBlock(toBlock),
-    address: addresses,
-    topics: [TRANSFER],
-  }]);
-  return Array.isArray(logs) ? logs : [];
+  const logs = [];
+  for (let index = 0; index < addresses.length; index += 80) {
+    const chunk = [];
+    for (let cursor = index; cursor < Math.min(addresses.length, index + 80); cursor += 40) {
+      chunk.push(getLogs({
+        fromBlock: hexBlock(fromBlock),
+        toBlock: hexBlock(toBlock),
+        address: addresses.slice(cursor, cursor + 40),
+        topics: [TRANSFER],
+      }));
+    }
+    for (const page of await Promise.all(chunk)) logs.push(...page);
+  }
+  return logs;
+}
+
+async function directBuyerTxs(buyers, fromBlock, toBlock) {
+  const wanted = new Set(buyers.map((buyer) => buyer.address));
+  const numbers = [];
+  for (let block = fromBlock; block <= toBlock; block += 1) numbers.push(block);
+  const hashes = new Set();
+  await runPool(numbers, 4, async (number) => {
+    const block = await rpc("eth_getBlockByNumber", [hexBlock(number), true]);
+    for (const tx of block?.transactions || []) {
+      const from = String(tx.from || "").toLowerCase();
+      const to = String(tx.to || "").toLowerCase();
+      if (!wanted.has(from) && !wanted.has(to)) continue;
+      const hash = String(tx.hash || "").toLowerCase();
+      if (hash) hashes.add(hash);
+    }
+  });
+  return hashes;
+}
+
+async function buyerTouchLogs(buyers, fromBlock, toBlock) {
+  const topics = buyers.map((buyer) => padTopic(buyer.address));
+  if (!topics.length) return [];
+  const range = { fromBlock: hexBlock(fromBlock), toBlock: hexBlock(toBlock) };
+  const [sent, received] = await Promise.all([
+    getLogs({ ...range, topics: [TRANSFER, topics] }),
+    getLogs({ ...range, topics: [TRANSFER, null, topics] }),
+  ]);
+  return [...sent, ...received];
+}
+
+async function runPool(items, limit, fn) {
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const index = cursor;
+      cursor += 1;
+      await fn(items[index], index);
+    }
+  });
+  await Promise.all(workers);
 }
 
 async function traceTx(hash) {
@@ -120,6 +177,24 @@ function ownTokenMoves(frame) {
   return moves;
 }
 
+function wethMoves(frame) {
+  const moves = [];
+  for (const log of frame.logs || []) {
+    if (String(log.topics?.[0] || "").toLowerCase() !== TRANSFER) continue;
+    if (String(log.address || "").toLowerCase() !== WETH) continue;
+    const src = topicAddress(log.topics?.[1]);
+    const dst = topicAddress(log.topics?.[2]);
+    let wei = 0n;
+    try {
+      wei = BigInt(log.data || "0x0");
+    } catch {
+      wei = 0n;
+    }
+    if (wei > 0n && src && dst && src !== dst) moves.push({ src, dst, wei });
+  }
+  return moves;
+}
+
 function analyzeFrame(frame) {
   const from = String(frame.from || "").toLowerCase();
   const to = String(frame.to || "").toLowerCase();
@@ -129,9 +204,14 @@ function analyzeFrame(frame) {
     addresses: new Set([from, to]),
     ethToPool: to === POOL ? value : 0n,
     ethFromPool: from === POOL ? value : 0n,
+    weth: wethMoves(frame),
     children: [],
   };
   for (const move of ownTokenMoves(frame)) {
+    node.addresses.add(move.src);
+    node.addresses.add(move.dst);
+  }
+  for (const move of node.weth) {
     node.addresses.add(move.src);
     node.addresses.add(move.dst);
   }
@@ -141,28 +221,55 @@ function analyzeFrame(frame) {
     node.tokens.push(...child.tokens);
     node.ethToPool += child.ethToPool;
     node.ethFromPool += child.ethFromPool;
+    node.weth.push(...child.weth);
     for (const address of child.addresses) node.addresses.add(address);
   }
   return node;
+}
+
+function wethFlow(moves, buyer) {
+  let out = 0n;
+  let inn = 0n;
+  for (const move of moves) {
+    if (move.src === buyer && move.dst !== buyer) out += move.wei;
+    else if (move.dst === buyer && move.src !== buyer) inn += move.wei;
+  }
+  return { out, inn };
 }
 
 function buyerZones(node, buyers, tracked) {
   const nested = node.children.flatMap((child) => buyerZones(child, buyers, tracked));
   const tokens = [...new Set(node.tokens.filter((token) => tracked.has(token)))];
   const present = buyers.filter((buyer) => node.addresses.has(buyer.address));
-  if (nested.length) {
-    const coveredTo = nested.reduce((sum, zone) => sum + zone.ethToPool, 0n);
-    const coveredFrom = nested.reduce((sum, zone) => sum + zone.ethFromPool, 0n);
-    const extraTo = node.ethToPool - coveredTo;
-    const extraFrom = node.ethFromPool - coveredFrom;
-    if ((extraTo > 0n || extraFrom > 0n) && tokens.length && present.length) {
-      nested.push({ buyers: present, tokens, ethToPool: extraTo, ethFromPool: extraFrom });
-    }
-    return nested;
+  if (!tokens.length || !present.length) return nested;
+  const coveredPoolTo = nested.reduce((sum, zone) => sum + zone.poolTo, 0n);
+  const coveredPoolFrom = nested.reduce((sum, zone) => sum + zone.poolFrom, 0n);
+  const extraPoolTo = node.ethToPool - coveredPoolTo;
+  const extraPoolFrom = node.ethFromPool - coveredPoolFrom;
+  const zones = [];
+  for (const buyer of present) {
+    const flow = wethFlow(node.weth, buyer.address);
+    const prior = nested.filter((zone) => zone.buyer === buyer.address);
+    const wethOut = flow.out - prior.reduce((sum, zone) => sum + zone.wethOut, 0n);
+    const wethIn = flow.inn - prior.reduce((sum, zone) => sum + zone.wethIn, 0n);
+    const poolTo = zones.length === 0 && extraPoolTo > 0n ? extraPoolTo : 0n;
+    const poolFrom = zones.length === 0 && extraPoolFrom > 0n ? extraPoolFrom : 0n;
+    const spend = (extraPoolTo > 0n ? extraPoolTo : 0n) + (wethOut > 0n ? wethOut : 0n);
+    const receive = (extraPoolFrom > 0n ? extraPoolFrom : 0n) + (wethIn > 0n ? wethIn : 0n);
+    if (spend <= 0n && receive <= 0n) continue;
+    zones.push({
+      buyer: buyer.address,
+      buyers: [buyer],
+      tokens,
+      poolTo,
+      poolFrom,
+      wethOut: wethOut > 0n ? wethOut : 0n,
+      wethIn: wethIn > 0n ? wethIn : 0n,
+      ethToPool: spend,
+      ethFromPool: receive,
+    });
   }
-  const hasPool = node.ethToPool > 0n || node.ethFromPool > 0n;
-  if (!hasPool || !tokens.length || !present.length) return [];
-  return [{ buyers: present, tokens, ethToPool: node.ethToPool, ethFromPool: node.ethFromPool }];
+  return nested.concat(zones);
 }
 
 export function tradesFromTrace(trace, { hash, blockNumber, buyers, tokens, ethUsd }) {
@@ -209,36 +316,66 @@ export function tradesFromTrace(trace, { hash, blockNumber, buyers, tokens, ethU
   return trades;
 }
 
+function logHash(log) {
+  return String(log.transactionHash || "").toLowerCase();
+}
+
+const traceFails = new Map();
+
+async function tracedSwap(item) {
+  try {
+    const trace = await traceTx(item.hash);
+    traceFails.delete(item.hash);
+    return trace;
+  } catch (error) {
+    const count = (traceFails.get(item.hash) || 0) + 1;
+    traceFails.set(item.hash, count);
+    if (count >= 3) {
+      traceFails.delete(item.hash);
+      console.error("buyer trace skipped", item.hash, error.message);
+      return null;
+    }
+    throw error;
+  }
+}
+
 async function readRange(buyers, tokenRows, fromBlock, toBlock) {
   const tokens = new Map(tokenRows.map((token) => [String(token.address).toLowerCase(), token]));
   const tracked = [...tokens.keys()].filter((address) => !QUOTES.has(address));
-  const logs = [];
-  for (let index = 0; index < tracked.length; index += 90) {
-    const chunk = [];
-    for (let cursor = index; cursor < Math.min(tracked.length, index + 90); cursor += 30) {
-      chunk.push(tokenLogs(tracked.slice(cursor, cursor + 30), fromBlock, toBlock));
-    }
-    for (const page of await Promise.all(chunk)) logs.push(...page);
+  const known = buyers.map((buyer) => ({ ...buyer, address: String(buyer.address).toLowerCase() }));
+  const [logs, touched, direct] = await Promise.all([
+    tokenLogs(tracked, fromBlock, toBlock),
+    buyerTouchLogs(known, fromBlock, toBlock).catch((error) => {
+      console.error("buyer wallet logs", error.message);
+      return null;
+    }),
+    directBuyerTxs(known, fromBlock, toBlock).catch((error) => {
+      console.error("buyer block filter", error.message);
+      return null;
+    }),
+  ]);
+  let wanted = null;
+  if (touched || direct) {
+    wanted = new Set([
+      ...(touched || []).map(logHash).filter(Boolean),
+      ...(direct || []),
+    ]);
   }
   const byHash = new Map();
   for (const log of logs) {
-    const hash = String(log.transactionHash || "").toLowerCase();
-    if (!hash) continue;
+    const hash = logHash(log);
+    const token = String(log.address || "").toLowerCase();
+    if (!hash || !tokens.has(token)) continue;
+    if (wanted && !wanted.has(hash)) continue;
     const current = byHash.get(hash) || { hash, blockNumber: Number(BigInt(log.blockNumber || "0x0")) };
     byHash.set(hash, current);
   }
   const price = byHash.size ? await ethUsd() : 0;
-  const known = buyers.map((buyer) => ({ ...buyer, address: String(buyer.address).toLowerCase() }));
   const trades = [];
-  for (const item of byHash.values()) {
-    let trace;
-    try {
-      trace = await traceTx(item.hash);
-    } catch (error) {
-      if (/429|timeout|rate|busy|limit/i.test(error.message)) throw error;
-      console.error("buyer trace", error.message);
-      continue;
-    }
+  const items = [...byHash.values()];
+  await runPool(items, 4, async (item) => {
+    const trace = await tracedSwap(item);
+    if (!trace) return;
     trades.push(...tradesFromTrace(trace, {
       hash: item.hash,
       blockNumber: item.blockNumber,
@@ -246,7 +383,7 @@ async function readRange(buyers, tokenRows, fromBlock, toBlock) {
       tokens,
       ethUsd: price,
     }));
-  }
+  });
   const times = new Map();
   for (const trade of trades) {
     trade.timestamp = await blockTime(trade.blockNumber, times);
@@ -267,7 +404,9 @@ async function tick() {
   }
   if (saved >= head) return;
   const fromBlock = saved + 1;
-  const toBlock = Math.min(head, fromBlock + 5);
+  const behind = head - saved;
+  const span = behind > 40 ? 16 : behind > 8 ? 8 : behind;
+  const toBlock = Math.min(head, saved + span);
   if (!watching.length) {
     saveSettings({ buyerSeenBlock: String(toBlock) });
     return;

@@ -205,6 +205,13 @@ function formatCount(value) {
   return Math.round(number).toLocaleString();
 }
 
+function swapCountTitle(row) {
+  const buys = numberOrNull(row?.txBuys ?? row?.txns_buys);
+  const sells = numberOrNull(row?.txSells ?? row?.txns_sells);
+  if (buys == null && sells == null) return "";
+  return `${formatCount(buys || 0)} buys · ${formatCount(sells || 0)} sells`;
+}
+
 function launchedAt(token) {
   return launchStamp(token.created_at, token.created_block, token.pair_created_at);
 }
@@ -979,7 +986,7 @@ function tokenRow(token) {
     <td class="num profit-cell">${profitCell(token)}</td>
     <td class="num">${changeCell(token.change)}</td>
     <td class="num">${esc(formatCount(token.txTotal))}</td>
-    <td class="num">${esc(formatCount(token.tx24h))}</td>
+    <td class="num" title="${esc(swapCountTitle(token))}">${esc(formatCount(token.tx24h))}</td>
     <td class="paid-cell">${paidCell(token.payments, true)}</td>
   </tr>`;
 }
@@ -1037,6 +1044,8 @@ function displayTokenRows() {
         profitReady: Boolean(token.profit_checked_at),
         change: numberOrNull(pair.price_change_24h),
         tx24h: numberOrNull(pair.txns_24h),
+        txBuys: numberOrNull(pair.txns_buys),
+        txSells: numberOrNull(pair.txns_sells),
         txTotal: pairTxTotal(pair, token),
         isMain: Number(pair.is_main) === 1,
         payments: token.payments || [],
@@ -4707,6 +4716,7 @@ function paintDrawer() {
       <div class="section-label">Details</div>
       <div class="kv">
         <span>24h volume</span><div>${esc(formatUsd(token.volume_24h))}</div>
+        <span>24h swaps</span><div>${esc(swapCountTitle(token) || formatCount(token.txns_24h))}</div>
         <span>Launched</span><div>${esc(formatKst(launchedAt(token)))} ${zoneLabel()}</div>
         <span>Liquidity added</span><div>${token.liquidity_added_at ? `${esc(formatKst(token.liquidity_added_at))} ${zoneLabel()}` : "—"}</div>
         <span>Contract</span><div>${esc(formatKst(token.created_at))} ${zoneLabel()}</div>

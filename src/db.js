@@ -847,6 +847,12 @@ const tokenColumns = db.prepare("PRAGMA table_info(tokens)").all();
 if (!tokenColumns.some((column) => column.name === "txns_total")) {
   db.exec("ALTER TABLE tokens ADD COLUMN txns_total INTEGER");
 }
+if (!tokenColumns.some((column) => column.name === "txns_buys")) {
+  db.exec("ALTER TABLE tokens ADD COLUMN txns_buys INTEGER");
+}
+if (!tokenColumns.some((column) => column.name === "txns_sells")) {
+  db.exec("ALTER TABLE tokens ADD COLUMN txns_sells INTEGER");
+}
 if (!tokenColumns.some((column) => column.name === "logo_url")) {
   db.exec("ALTER TABLE tokens ADD COLUMN logo_url TEXT");
 }
@@ -940,6 +946,12 @@ if (!pairColumns.some((column) => column.name === "quote_symbol")) {
 }
 if (!pairColumns.some((column) => column.name === "txns_total")) {
   db.exec("ALTER TABLE token_pairs ADD COLUMN txns_total INTEGER");
+}
+if (!pairColumns.some((column) => column.name === "txns_buys")) {
+  db.exec("ALTER TABLE token_pairs ADD COLUMN txns_buys INTEGER");
+}
+if (!pairColumns.some((column) => column.name === "txns_sells")) {
+  db.exec("ALTER TABLE token_pairs ADD COLUMN txns_sells INTEGER");
 }
 if (!pairColumns.some((column) => column.name === "is_main")) {
   db.exec("ALTER TABLE token_pairs ADD COLUMN is_main INTEGER NOT NULL DEFAULT 0");
@@ -1792,7 +1804,7 @@ export function updateTokenMarket(address, fields) {
   db.prepare(
     `UPDATE tokens SET
        pair_address = ?, dex = ?, price_usd = ?, liquidity_usd = ?, market_cap = ?, fdv = ?,
-       volume_24h = ?, price_change_24h = ?, txns_24h = ?, txns_total = COALESCE(?, txns_total), peak_liquidity_usd = ?,
+       volume_24h = ?, price_change_24h = ?, txns_24h = ?, txns_buys = COALESCE(?, txns_buys), txns_sells = COALESCE(?, txns_sells), txns_total = COALESCE(?, txns_total), peak_liquidity_usd = ?,
        pair_created_at = ?, status = ?, dextools_url = ?, dexscreener_url = ?, market_at = ?
      WHERE address = ?`,
   ).run(
@@ -1805,6 +1817,8 @@ export function updateTokenMarket(address, fields) {
     fields.volume24h,
     fields.priceChange24h,
     fields.txns24h,
+    fields.txnsBuys == null ? null : fields.txnsBuys,
+    fields.txnsSells == null ? null : fields.txnsSells,
     fields.txnsTotal == null ? null : fields.txnsTotal,
     peak,
     fields.pairCreatedAt,
@@ -2120,8 +2134,8 @@ export function replaceTokenPairs(tokenAddress, pairs) {
     const insert = db.prepare(
       `INSERT INTO token_pairs(
          pair_address, token_address, dex, label, quote_symbol, price_usd, liquidity_usd, market_cap,
-         volume_24h, price_change_24h, txns_24h, txns_total, is_main, pair_created_at, status, dextools_url, dexscreener_url, updated_at
-       ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         volume_24h, price_change_24h, txns_24h, txns_buys, txns_sells, txns_total, is_main, pair_created_at, status, dextools_url, dexscreener_url, updated_at
+       ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const seen = new Set();
     for (const pair of pairs) {
@@ -2140,6 +2154,8 @@ export function replaceTokenPairs(tokenAddress, pairs) {
         pair.volume24h,
         pair.priceChange24h,
         pair.txns24h,
+        pair.txnsBuys == null ? null : pair.txnsBuys,
+        pair.txnsSells == null ? null : pair.txnsSells,
         pair.txnsTotal ?? null,
         pair.isMain ? 1 : 0,
         pair.pairCreatedAt,
