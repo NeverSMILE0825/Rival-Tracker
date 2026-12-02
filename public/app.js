@@ -168,6 +168,16 @@ function exactUsd(value) {
   return `$${number.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+function formatCap(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0 || number > 1e12) return "";
+  if (number >= 1e9) return `$${(number / 1e9).toFixed(2)}B`;
+  if (number >= 1e6) return `$${(number / 1e6).toFixed(2)}M`;
+  if (number >= 1e3) return `$${(number / 1e3).toFixed(2)}K`;
+  if (number >= 0.01) return `$${number.toFixed(2)}`;
+  return `$${number.toPrecision(2)}`;
+}
+
 function formatUsd(value) {
   const number = Number(value);
   if (!Number.isFinite(number)) return "—";
@@ -580,7 +590,7 @@ function featureCard(token, desk, paid, gap) {
         <span class="feature-caption">
           <b>$${esc(symbol)}</b>
           <span>${esc(token?.status || "desk")}</span>
-          <em>${esc(token ? exactUsd(token.market_cap) || "—" : "—")}</em>
+          <em>${esc(token ? formatCap(token.market_cap) || "—" : "—")}</em>
         </span>
       </button>
       <div class="feature-side">
@@ -647,7 +657,7 @@ function deskLaunch(token, buyers, index = 0) {
     <span class="rank">${esc(String(index + 1).padStart(2, "0"))}</span>
     <i class="swatch" style="background:${esc(funding?.color || "#2ec8ea")}"></i>
     <span class="ov-main"><b>$${esc(token.symbol || "—")}</b><span>${esc(detail)}</span></span>
-    <span class="score">${esc(exactUsd(token.market_cap) || "—")}</span>
+    <span class="score">${esc(formatCap(token.market_cap) || "—")}</span>
   </button>`;
 }
 
@@ -981,7 +991,7 @@ function tokenRow(token) {
     <td>${esc(formatKst(token.launched, true))}</td>
     <td>${esc(formatKst(token.added, true))}</td>
     <td class="num">${esc(formatUsd(token.liquidity))}</td>
-    <td class="num mcap-exact" title="${esc(exactUsd(token.mcap))}">${esc(exactUsd(token.mcap) || "—")}</td>
+    <td class="num">${esc(formatCap(token.mcap) || "—")}</td>
     <td class="num" title="${esc(exactUsd(token.ath))}">${esc(formatUsd(token.ath))}</td>
     <td class="num profit-cell">${profitCell(token)}</td>
     <td class="num">${changeCell(token.change)}</td>
@@ -1386,7 +1396,7 @@ function buyerTradeRow(trade) {
   return `<tr>
     <td>${esc(formatKst(trade.timestamp))}</td>
     <td><span class="pill ${trade.side === "buy" ? "live" : "rugged"}">${esc(trade.side)}</span></td>
-    <td class="num">${esc(exactUsd(trade.market_cap) || "—")}</td>
+    <td class="num">${esc(formatCap(trade.market_cap) || "—")}</td>
     <td class="num" title="${esc(exactSwapTitle(trade))}">${esc(swapAmountLabel(trade))}</td>
     <td><b>${esc(token)}</b>${name}</td>
     <td>${esc(trade.buyer_label || shortAddr(trade.buyer_address))}</td>
@@ -2450,7 +2460,7 @@ function realBuyerTable(rows, emptyText = "No real buyer trades yet.") {
         <td class="num">${esc(row.no)}</td>
         <td>${esc(formatExact(row.time))}</td>
         <td><span class="pill ${row.type === "buy" ? "live" : "rugged"}">${row.type === "buy" ? "Buy" : "Sell"}</span></td>
-        <td class="num">${esc(row.mcap == null ? "—" : exactUsd(row.mcap))}</td>
+        <td class="num">${esc(row.mcap == null ? "—" : formatCap(row.mcap))}</td>
         <td class="num">${esc(row.amountWei ? formatTradeEth(row.amountWei) : "—")}</td>
         <td class="num">${esc(row.count == null ? "—" : row.count)}</td>
         <td class="maker-cell">${maker}</td>
@@ -2723,7 +2733,7 @@ function chartTipHtml(row) {
     <dl>
       <dt>No</dt><dd>${esc(row.no)}</dd>
       <dt>Time</dt><dd>${esc(formatExact(row.time))}</dd>
-      <dt>M. Cap</dt><dd>${esc(row.mcap == null ? "—" : exactUsd(row.mcap))}</dd>
+      <dt>M. Cap</dt><dd>${esc(row.mcap == null ? "—" : formatCap(row.mcap))}</dd>
       <dt>Amount</dt><dd>${esc(row.amountWei ? `${formatEth(row.amountWei)} ETH` : "—")}</dd>
       <dt>Count</dt><dd>${esc(row.count == null ? "—" : row.count)}</dd>
       <dt>Maker</dt><dd class="addr">${esc(row.maker || "—")}</dd>
@@ -3344,7 +3354,7 @@ function walletTipHtml(trade) {
     <dl>
       <dt>Time</dt><dd>${esc(formatExact(trade.timestamp))}</dd>
       <dt>Amount</dt><dd>${esc(amount)}</dd>
-      <dt>M. Cap</dt><dd>${esc(trade.market_cap ? exactUsd(trade.market_cap) : "—")}</dd>
+      <dt>M. Cap</dt><dd>${esc(trade.market_cap ? formatCap(trade.market_cap) : "—")}</dd>
       <dt>Contract</dt><dd class="addr">${esc(trade.token_address || "—")}</dd>
       <dt>Tx</dt><dd class="addr">${tx ? `<a href="https://etherscan.io/tx/${esc(tx)}" target="_blank" rel="noreferrer">${esc(shortHash(tx))}</a>` : "—"}</dd>
     </dl>`;
@@ -4692,7 +4702,7 @@ function paintDrawer() {
       </div>
       <div class="metrics">
         ${metric("Price", formatPrice(token.price_usd))}
-        ${metric("MCap", exactUsd(token.market_cap) || "—")}
+        ${metric("MCap", formatCap(token.market_cap) || "—")}
         ${metric("ATH", formatUsd(token.ath_market_cap))}
         ${metric("Liquidity", formatUsd(token.liquidity_usd))}
         ${metric("24h", formatChange(token.price_change_24h), moveTone)}

@@ -1146,8 +1146,11 @@ async function withLiveCap(address, market) {
 function exactMoney(value) {
   const number = Number(value);
   if (!Number.isFinite(number) || number <= 0 || number > 1e12) return "—";
-  if (number < 0.01) return `$${number.toPrecision(2)}`;
-  return `$${number.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  if (number >= 1e9) return `$${(number / 1e9).toFixed(2)}B`;
+  if (number >= 1e6) return `$${(number / 1e6).toFixed(2)}M`;
+  if (number >= 1e3) return `$${(number / 1e3).toFixed(2)}K`;
+  if (number >= 0.01) return `$${number.toFixed(2)}`;
+  return `$${number.toPrecision(2)}`;
 }
 
 function money(value) {

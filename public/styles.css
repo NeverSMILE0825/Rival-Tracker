@@ -69,7 +69,6 @@ body[data-route="tokens"] th,
 body[data-route="tokens"] td { padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 body[data-route="tokens"] th { height: 40px; letter-spacing: 0.04em; }
 body[data-route="tokens"] tbody td { height: 48px; }
-body[data-route="tokens"] td.mcap-exact { font-size: 12px; letter-spacing: -0.03em; }
 body[data-route="tokens"] .token-line { display: flex; align-items: center; min-width: 0; max-width: 100%; }
 body[data-route="tokens"] .token-name { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 body[data-route="tokens"] .paid-badges { flex-wrap: nowrap; max-width: 100%; overflow: hidden; }
