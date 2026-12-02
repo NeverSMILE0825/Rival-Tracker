@@ -123,6 +123,7 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     address TEXT NOT NULL UNIQUE,
     label TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
@@ -556,9 +557,11 @@ export function createBuyer({ address, label }) {
 export function updateBuyer(id, fields) {
   const current = getBuyer(id);
   if (!current) return null;
-  db.prepare("UPDATE buyers SET address = ?, label = ?, updated_at = ? WHERE id = ?").run(
+  const enabled = fields.enabled != null ? (fields.enabled ? 1 : 0) : (Number(current.enabled) === 0 ? 0 : 1);
+  db.prepare("UPDATE buyers SET address = ?, label = ?, enabled = ?, updated_at = ? WHERE id = ?").run(
     fields.address || current.address,
     fields.label != null ? fields.label : current.label,
+    enabled,
     nowSec(),
     id,
   );
@@ -663,6 +666,42 @@ export function pageBuyerTrades({ buyerId = 0, query = "", sort = "time", dir = 
 
 export function listBuyerTradesByBuyer(buyerId) {
   return db.prepare(`${BUYER_TRADE_SELECT} WHERE t.buyer_id = ? ORDER BY t.timestamp ASC, t.id ASC`).all(buyerId);
+}
+
+function pnlDayKey(unix, offsetHours) {
+  const date = new Date((Number(unix) + offsetHours * 3600) * 1000);
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
+}
+
+export function buyerPnlDays(buyerId, offsetHours = 9) {
+  const rows = db.prepare("SELECT timestamp, side, amount, amount_wei FROM buyer_trades WHERE buyer_id = ?").all(buyerId);
+  const days = new Map();
+  for (const row of rows) {
+    const time = Number(row.timestamp) || 0;
+    if (!time) continue;
+    const key = pnlDayKey(time, offsetHours);
+    const bag = days.get(key) || { day: key, buyWei: 0n, sellWei: 0n, buys: 0, sells: 0 };
+    const wei = tradeWei(row);
+    if (row.side === "sell") {
+      bag.sellWei += wei;
+      bag.sells += 1;
+    } else {
+      bag.buyWei += wei;
+      bag.buys += 1;
+    }
+    days.set(key, bag);
+  }
+  return [...days.values()]
+    .sort((a, b) => a.day.localeCompare(b.day))
+    .map((day) => ({
+      day: day.day,
+      buyWei: day.buyWei.toString(),
+      sellWei: day.sellWei.toString(),
+      pnlWei: (day.sellWei - day.buyWei).toString(),
+      buys: day.buys,
+      sells: day.sells,
+    }));
 }
 
 export function listBuyerTradesInRange({ buyerId = 0, from = 0, to = 0, limit = 20000 } = {}) {
@@ -880,6 +919,11 @@ for (const [name, definition] of [
 const swapColumns = db.prepare("PRAGMA table_info(token_swaps)").all();
 if (!swapColumns.some((column) => column.name === "setup_checked")) {
   db.exec("ALTER TABLE token_swaps ADD COLUMN setup_checked INTEGER NOT NULL DEFAULT 0");
+}
+
+const buyerColumns = db.prepare("PRAGMA table_info(buyers)").all();
+if (!buyerColumns.some((column) => column.name === "enabled")) {
+  db.exec("ALTER TABLE buyers ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1");
 }
 
 const buyerTradeColumns = db.prepare("PRAGMA table_info(buyer_trades)").all();

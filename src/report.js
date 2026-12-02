@@ -314,8 +314,16 @@ function signedEth(wei) {
 
 function buyerLines(trades, buyers) {
   const byBuyer = new Map();
-  for (const buyer of buyers) byBuyer.set(buyer.id, { label: buyer.label || "Buyer", buys: 0, sells: 0, net: 0n });
+  const off = new Set();
+  for (const buyer of buyers) {
+    if (Number(buyer.enabled) === 0) {
+      off.add(buyer.id);
+      continue;
+    }
+    byBuyer.set(buyer.id, { label: buyer.label || "Buyer", buys: 0, sells: 0, net: 0n });
+  }
   for (const trade of trades) {
+    if (off.has(trade.buyerId)) continue;
     const bag = byBuyer.get(trade.buyerId) || { label: trade.buyer || "Buyer", buys: 0, sells: 0, net: 0n };
     const wei = tradeWei(trade);
     if (trade.side === "sell") {

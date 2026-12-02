@@ -92,6 +92,11 @@ body[data-route="overview"] .page-head { display: none; }
 .btn.icon-act { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; }
 .btn.icon-act.primary { color: #07131c; }
 .btn.icon-act.danger { color: #ff8b98; }
+.switch { width: 42px; height: 24px; border-radius: 999px; border: 1px solid var(--line); background: #1a2344; padding: 0; position: relative; flex: none; }
+.switch span { position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--muted); transition: transform .15s ease; }
+.switch.on { background: var(--cyan); border-color: transparent; }
+.switch.on span { transform: translateX(18px); background: var(--ink); }
+.manage-table .row-actions, .mini-actions { align-items: center; }
 .btn.live-toggle { display: inline-flex; align-items: center; gap: 8px; }
 .btn.live-toggle.on { background: var(--cyan); color: var(--ink); border-color: transparent; }
 .btn.live-toggle.on .dot { background: var(--ink); box-shadow: none; }
@@ -549,6 +554,45 @@ tr.clickable:hover td { background: rgba(255,255,255,0.03); }
 .maker-cell { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; }
 .maker-cell a { color: inherit; text-decoration: none; }
 .maker-cell a:hover { color: white; }
+.pnl-back { position: fixed; inset: 0; background: rgba(0,0,0,0.72); display: grid; place-items: center; z-index: 60; padding: 18px; overflow: auto; }
+.pnl-modal {
+  width: min(980px, 100%); max-height: calc(100vh - 36px); overflow: auto;
+  background:
+    radial-gradient(520px 240px at 88% 0%, rgba(46, 200, 234, 0.08), transparent 60%),
+    #10182e;
+  border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow); padding: 18px 18px 14px;
+}
+.pnl-head, .pnl-title, .pnl-nav { display: flex; align-items: center; gap: 10px; }
+.pnl-head { justify-content: space-between; gap: 16px; }
+.pnl-title h3 { margin: 0; letter-spacing: -0.03em; }
+.pnl-chip { border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; color: var(--muted); font-size: 12px; font-weight: 700; }
+.pnl-title select { background: #0a1024; border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px; max-width: 220px; }
+.pnl-nav b { min-width: 148px; text-align: center; font-size: 14px; }
+.pnl-nav .btn { min-width: 36px; padding: 6px 10px; }
+.pnl-sub, .pnl-note, .pnl-streak { margin: 8px 2px 0; }
+.pnl-summary { margin: 16px 0 12px; }
+.pnl-total { font-size: 28px; font-weight: 800; letter-spacing: -0.04em; color: var(--muted); }
+.pnl-total.up, .pnl-split .up, .pnl-day.up { color: #e6c36a; }
+.pnl-total.down, .pnl-split .down, .pnl-day.down { color: var(--red); }
+.pnl-total i, .pnl-value i, .pnl-split i { font-style: normal; margin-right: 4px; }
+.pnl-bar { display: flex; height: 4px; border-radius: 99px; overflow: hidden; background: rgba(255,255,255,0.08); margin: 10px 0 6px; }
+.pnl-bar .up { background: #e6c36a; }
+.pnl-bar .down { background: var(--red); }
+.pnl-split { display: flex; justify-content: space-between; font-size: 13px; font-weight: 700; }
+.pnl-dow, .pnl-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; }
+.pnl-dow { margin: 14px 0 8px; color: var(--muted); font-size: 12px; font-weight: 700; text-align: center; }
+.pnl-day {
+  position: relative; min-height: 76px; border-radius: 10px; background: #12182e; border: 1px solid rgba(255,255,255,0.04);
+  color: var(--muted);
+}
+.pnl-day.up { background: rgba(180, 140, 40, var(--heat, 0.2)); }
+.pnl-day.down { background: rgba(180, 32, 52, var(--heat, 0.2)); }
+.pnl-day.empty { background: #0d1326; }
+.pnl-day.future { opacity: 0.45; }
+.pnl-blank { min-height: 76px; }
+.pnl-date { position: absolute; top: 6px; left: 8px; font-size: 12px; color: rgba(255,255,255,0.62); }
+.pnl-value { display: flex; align-items: center; justify-content: center; min-height: 76px; padding: 18px 6px 8px; font-weight: 750; font-variant-numeric: tabular-nums; }
+.pnl-streak { color: var(--muted); font-size: 13px; }
 .chart-back { position: fixed; inset: 0; background: rgba(0,0,0,0.62); display: grid; place-items: center; z-index: 46; padding: 18px; overscroll-behavior: none; }
 .chart-modal { width: min(1180px, 100%); }
 .time-back { overflow: auto; align-items: start; }

@@ -36,6 +36,7 @@ const state = {
   walletFilter: { side: "all", minEth: "", maxEth: "", start: "", end: "", query: "" },
   walletPicker: null,
   timeChart: null,
+  pnl: null,
   listPage: null,
 };
 
@@ -76,6 +77,7 @@ const ACTION_ICONS = {
   edit: `<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M13.5 6.5l3 3"/></svg>`,
   delete: `<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 7h16M9 7V5h6v2M7 7l1 13h8l1-13M10 11v6M14 11v6"/></svg>`,
   chart: `<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M4 19V5M4 19h16"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M7 15l4-5 3 3 5-7"/></svg>`,
+  calendar: `<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M8 3.5v3M16 3.5v3M4 10h16"/></svg>`,
 };
 
 function iconAction({ kind, label, act = "", id = "", type = "button", extra = "" }) {
@@ -318,6 +320,7 @@ function paint() {
   paintBuyerChart();
   paintWalletChart();
   paintTimeChart();
+  paintPnl();
   if (state.route === "trends") ensureTrends();
 }
 
@@ -454,7 +457,8 @@ function paintView() {
     state.trends?.loading ? "loading" : "ready",
     state.trends?.at || 0,
     state.buyerFilter,
-    (state.data.buyers || []).map((buyer) => `${buyer.id}:${buyer.label}:${buyer.address}`).join(","),
+    (state.data.buyers || []).map((buyer) => `${buyer.id}:${buyer.label}:${buyer.address}:${Number(buyer.enabled) === 0 ? 0 : 1}`).join(","),
+    (state.data.competitors || []).map((rival) => `${rival.id}:${Number(rival.enabled) === 0 ? 0 : 1}`).join(","),
     state.listPage?.key || "",
     state.listPage?.total || 0,
     (state.data.telegramChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
@@ -1322,7 +1326,7 @@ function buyerSelectOptions(selected) {
   const buyers = state.data?.buyers || [];
   return [`<option value="all"${selected === "all" || selected == null || selected === "" ? " selected" : ""}>All buyers</option>`]
     .concat(
-      buyers.map((buyer) => `<option value="${buyer.id}" ${String(selected) === String(buyer.id) ? "selected" : ""}>${esc(buyerName(buyer))}</option>`),
+      buyers.map((buyer) => `<option value="${buyer.id}" ${String(selected) === String(buyer.id) ? "selected" : ""}>${esc(buyerName(buyer))}${Number(buyer.enabled) === 0 ? " (off)" : ""}</option>`),
     )
     .join("");
 }
@@ -1332,6 +1336,7 @@ function viewBuyers() {
     <div class="toolbar">
       <button class="btn primary" data-act="manage-buyers">Manage Buyers</button>
       <select class="search" data-act="buyer-filter" style="width:180px">${buyerSelectOptions(state.buyerFilter)}</select>
+      <button class="btn" data-act="buyer-pnl">PnL calendar</button>
       <button class="btn" data-act="time-chart">Time Chart</button>
       <input class="search" data-act="query" placeholder="Search token, buyer, transaction" value="${esc(state.query)}" />
     </div>
@@ -1564,6 +1569,7 @@ function rivalCard(rival) {
     <div><b>${rival.live}</b><div class="muted">live</div></div>
     <div><b>${rival.tokens}</b><div class="muted">tokens</div></div>
     <div class="mini-actions">
+      <button class="switch ${Number(rival.enabled) === 0 ? "" : "on"}" type="button" data-act="toggle-rival" data-id="${rival.id}" aria-pressed="${Number(rival.enabled) === 0 ? "false" : "true"}" aria-label="${Number(rival.enabled) === 0 ? "Enable rival" : "Disable rival"}" title="${Number(rival.enabled) === 0 ? "Off" : "On"}"><span></span></button>
       <button class="btn" data-act="scan" data-id="${rival.id}" ${scanning() ? "disabled" : ""}>Scan</button>
       ${iconAction({ kind: "edit", label: "Edit", act: "edit", id: rival.id })}
       ${iconAction({ kind: "delete", label: "Delete", act: "remove", id: rival.id })}
@@ -2031,6 +2037,8 @@ function manageBuyerTable(modal) {
       <td>${esc(name)}</td>
       <td class="addr">${esc(buyer.address)} ${copyIcon(buyer.address)}</td>
       <td class="mini-actions">
+        <button class="switch ${Number(buyer.enabled) === 0 ? "" : "on"}" type="button" data-act="toggle-buyer" data-id="${buyer.id}" aria-pressed="${Number(buyer.enabled) === 0 ? "false" : "true"}" aria-label="${Number(buyer.enabled) === 0 ? "Enable buyer" : "Disable buyer"}" title="${Number(buyer.enabled) === 0 ? "Off" : "On"}"><span></span></button>
+        ${iconAction({ kind: "calendar", label: "PnL calendar", act: "buyer-pnl-one", id: buyer.id })}
         ${iconAction({ kind: "chart", label: "Chart", act: "wallet-chart", id: buyer.id })}
         ${iconAction({ kind: "edit", label: "Edit", act: "edit-buyer", id: buyer.id })}
         ${iconAction({ kind: "delete", label: "Delete", act: "remove-buyer", id: buyer.id })}
@@ -2048,7 +2056,7 @@ function captureBuyerDraft() {
 function paintManageBuyers(root) {
   const modal = state.modal;
   const signature = JSON.stringify({
-    buyers: (state.data?.buyers || []).map((buyer) => [buyer.id, buyer.label, buyer.address]),
+    buyers: (state.data?.buyers || []).map((buyer) => [buyer.id, buyer.label, buyer.address, Number(buyer.enabled) === 0 ? 0 : 1]),
     editing: modal.editing || 0,
     confirmId: modal.confirmId || 0,
     error: modal.error || "",
@@ -2066,7 +2074,7 @@ function paintManageBuyers(root) {
   root.dataset.sig = signature;
   root.innerHTML = `<div class="modal-back"><section class="modal manage" role="dialog" aria-modal="true" aria-label="Manage Buyers">
     <div class="manage-head">
-      <div><h3>Manage Buyers</h3><p class="muted">Add, edit, or delete a watched wallet.</p></div>
+      <div><h3>Manage Buyers</h3><p class="muted">Switch a wallet on or off, or add, edit, and delete it.</p></div>
       <button class="icon-close" type="button" data-act="close" aria-label="Close">×</button>
     </div>
     <form id="buyer-manage" class="manage-form">
@@ -4198,6 +4206,184 @@ function onWalletHover(event) {
   showChartTip(walletTipHtml(trade), point);
 }
 
+function pnlNow() {
+  const shifted = new Date(Date.now() + 9 * 3600 * 1000);
+  const month = `${shifted.getUTCFullYear()}-${pad2(shifted.getUTCMonth() + 1)}`;
+  const day = `${month}-${pad2(shifted.getUTCDate())}`;
+  return { month, day };
+}
+
+function compactEth(weiText) {
+  let wei = 0n;
+  try {
+    wei = BigInt(weiText || "0");
+  } catch {
+    wei = 0n;
+  }
+  const neg = wei < 0n;
+  const abs = neg ? -wei : wei;
+  const eth = Number(abs) / 1e18;
+  const trim = (value, digits) => value.toFixed(digits).replace(/\.?0+$/, "");
+  let text = "0";
+  if (eth >= 1e6) text = `${trim(eth / 1e6, 2)}M`;
+  else if (eth >= 1000) text = `${trim(eth / 1000, 2)}K`;
+  else if (eth >= 100) text = trim(eth, 2);
+  else if (eth >= 1) text = trim(eth, 3);
+  else if (eth > 0) text = eth >= 0.001 ? trim(eth, 3) : eth.toPrecision(2);
+  return neg ? `-${text}` : text;
+}
+
+function pnlMonthCells(month) {
+  const [year, part] = String(month).split("-").map(Number);
+  const lead = (new Date(Date.UTC(year, part - 1, 1)).getUTCDay() + 6) % 7;
+  const count = new Date(Date.UTC(year, part, 0)).getUTCDate();
+  const cells = Array.from({ length: lead }, () => null);
+  for (let day = 1; day <= count; day += 1) cells.push(`${year}-${pad2(part)}-${pad2(day)}`);
+  while (cells.length % 7) cells.push(null);
+  return cells;
+}
+
+function openBuyerPnl(buyerId) {
+  const buyer = (state.data?.buyers || []).find((item) => item.id === Number(buyerId));
+  if (!buyer) {
+    toast("Add a buyer first");
+    return;
+  }
+  state.pnl = { buyerId: buyer.id, month: pnlNow().month, monthPinned: false, days: [], loading: true, error: "" };
+  paintPnl();
+  loadBuyerPnl(buyer.id);
+}
+
+async function loadBuyerPnl(buyerId) {
+  try {
+    const body = await api(`/api/buyers/${buyerId}/pnl`);
+    if (!state.pnl || Number(state.pnl.buyerId) !== Number(buyerId)) return;
+    state.pnl.days = body.days || [];
+    state.pnl.loading = false;
+    state.pnl.error = "";
+    if (!state.pnl.monthPinned) {
+      const today = pnlNow().month;
+      const latest = state.pnl.days.map((day) => day.day.slice(0, 7)).filter((month) => month <= today).sort().pop();
+      state.pnl.month = latest || today;
+    }
+    paintPnl();
+  } catch (error) {
+    if (!state.pnl || Number(state.pnl.buyerId) !== Number(buyerId)) return;
+    state.pnl.loading = false;
+    state.pnl.error = error.message;
+    paintPnl();
+  }
+}
+
+function paintPnl() {
+  let root = document.getElementById("pnl-calendar");
+  const cal = state.pnl;
+  if (!cal) {
+    root?.remove();
+    return;
+  }
+  const monthDays = (cal.days || []).filter((day) => day.day.startsWith(`${cal.month}-`));
+  const signature = [
+    cal.buyerId,
+    cal.month,
+    cal.loading ? "loading" : "ready",
+    cal.error || "",
+    monthDays.map((day) => `${day.day}:${day.pnlWei}:${day.buys}:${day.sells}`).join(","),
+  ].join("|");
+  if (!root) {
+    root = document.createElement("div");
+    root.id = "pnl-calendar";
+    document.body.appendChild(root);
+  }
+  if (root.dataset.sig === signature) return;
+  root.dataset.sig = signature;
+  root.innerHTML = `<div class="pnl-back">${pnlCalendarHtml(cal, monthDays)}</div>`;
+}
+
+function pnlCalendarHtml(cal, monthDays) {
+  const buyer = (state.data?.buyers || []).find((item) => item.id === Number(cal.buyerId));
+  const name = buyer ? buyerName(buyer) : "Buyer";
+  const today = pnlNow();
+  const [year, part] = String(cal.month).split("-").map(Number);
+  const title = `${MONTHS_SHORT[(part || 1) - 1] || ""} ${year || ""} UTC+9`;
+  const options = (state.data?.buyers || [])
+    .map((item) => `<option value="${item.id}" ${item.id === Number(cal.buyerId) ? "selected" : ""}>${esc(buyerName(item))}${Number(item.enabled) === 0 ? " (off)" : ""}</option>`)
+    .join("");
+  const byDay = new Map(monthDays.map((day) => [day.day, day]));
+  let upWei = 0n;
+  let downWei = 0n;
+  let upCount = 0;
+  let downCount = 0;
+  let maxAbs = 0n;
+  for (const day of monthDays) {
+    const pnl = BigInt(day.pnlWei || "0");
+    const abs = pnl < 0n ? -pnl : pnl;
+    if (abs > maxAbs) maxAbs = abs;
+    if (pnl > 0n) {
+      upWei += pnl;
+      upCount += 1;
+    } else if (pnl < 0n) {
+      downWei += -pnl;
+      downCount += 1;
+    }
+  }
+  const total = upWei - downWei;
+  const span = upWei + downWei;
+  const upPct = span > 0n ? Number((upWei * 10000n) / span) / 100 : 0;
+  const downPct = span > 0n ? 100 - upPct : 0;
+  let streak = 0;
+  let run = 0;
+  for (const iso of pnlMonthCells(cal.month)) {
+    if (!iso) continue;
+    const pnl = BigInt(byDay.get(iso)?.pnlWei || "0");
+    if (pnl > 0n) {
+      run += 1;
+      if (run > streak) streak = run;
+    } else run = 0;
+  }
+  const cells = pnlMonthCells(cal.month).map((iso) => {
+    if (!iso) return `<div class="pnl-blank"></div>`;
+    const day = byDay.get(iso);
+    const future = iso > today.day;
+    const number = Number(iso.slice(-2));
+    if (!day || future) {
+      return `<div class="pnl-day empty${future ? " future" : ""}"><span class="pnl-date">${number}</span></div>`;
+    }
+    const pnl = BigInt(day.pnlWei || "0");
+    const tone = pnl > 0n ? "up" : pnl < 0n ? "down" : "flat";
+    const abs = pnl < 0n ? -pnl : pnl;
+    const heat = maxAbs > 0n ? Math.max(0.16, Number((abs * 1000n) / maxAbs) / 1000) : 0.16;
+    const detail = `${day.buys} buys · ${compactEth(day.buyWei)} ETH in · ${day.sells} sells · ${compactEth(day.sellWei)} ETH out`;
+    const value = pnl === 0n ? "0" : `<i>◆</i> ${esc(compactEth(pnl.toString()))}`;
+    return `<div class="pnl-day ${tone}" style="--heat:${heat.toFixed(3)}" title="${esc(detail)}"><span class="pnl-date">${number}</span><span class="pnl-value">${value}</span></div>`;
+  }).join("");
+  const body = cal.loading
+    ? `<p class="muted pnl-note">Adding up this buyer's trades.</p>`
+    : cal.error
+      ? `<p class="muted pnl-note">${esc(cal.error)}</p>`
+      : `<div class="pnl-summary">
+          <div class="pnl-total ${total < 0n ? "down" : total > 0n ? "up" : ""}"><i>◆</i> ${esc(compactEth(total.toString()))}</div>
+          <div class="pnl-bar" aria-hidden="true"><span class="up" style="width:${upPct.toFixed(2)}%"></span><span class="down" style="width:${downPct.toFixed(2)}%"></span></div>
+          <div class="pnl-split"><span class="up">${upCount} / <i>◆</i> ${esc(compactEth(upWei.toString()))}</span><span class="down">${downCount} / <i>◆</i> ${esc(downWei > 0n ? `-${compactEth(downWei.toString())}` : "0")}</span></div>
+        </div>
+        <div class="pnl-dow">${["M", "T", "W", "T", "F", "S", "S"].map((label) => `<span>${label}</span>`).join("")}</div>
+        <div class="pnl-grid">${cells}</div>
+        <p class="pnl-streak">Best positive streak in ${esc(MONTHS_SHORT[(part || 1) - 1] || "this month")}: ${streak}d</p>`;
+  return `<section class="pnl-modal" role="dialog" aria-modal="true" aria-label="PnL calendar">
+    <div class="pnl-head">
+      <div class="pnl-title"><h3>PnL calendar</h3><span class="pnl-chip">ETH</span><select data-act="pnl-buyer" aria-label="Buyer">${options}</select></div>
+      <div class="pnl-nav">
+        <button class="btn" type="button" data-act="pnl-month" data-delta="-1" ${cal.month <= "2020-01" ? "disabled" : ""} aria-label="Previous month">‹</button>
+        <b>${esc(title)}</b>
+        <button class="btn" type="button" data-act="pnl-month" data-delta="1" ${cal.month >= today.month ? "disabled" : ""} aria-label="Next month">›</button>
+        <button class="icon-close" type="button" data-act="close-pnl" aria-label="Close">×</button>
+      </div>
+    </div>
+    <p class="muted pnl-sub">${esc(name)} · each day is ETH sold minus ETH bought, UTC+9.</p>
+    ${body}
+  </section>`;
+}
+
 async function loadWalletChart(id) {
   try {
     const body = await api(`/api/buyers/${id}/trades`);
@@ -4657,6 +4843,14 @@ function onInput(event) {
       input.setSelectionRange(input.value.length, input.value.length);
     }
   }
+  if (event.target.dataset.act === "pnl-buyer") {
+    const id = Number(event.target.value);
+    if (!state.pnl || id === Number(state.pnl.buyerId)) return;
+    state.pnl = { buyerId: id, month: pnlNow().month, monthPinned: false, days: [], loading: true, error: "" };
+    paintPnl();
+    loadBuyerPnl(id);
+    return;
+  }
   if (event.target.dataset.act === "buyer-filter") {
     state.buyerFilter = event.target.value;
     resetPage();
@@ -4947,6 +5141,11 @@ async function onClick(event) {
     paintTimeChart();
     return;
   }
+  if (event.target.classList?.contains("pnl-back")) {
+    state.pnl = null;
+    paintPnl();
+    return;
+  }
   if (event.target.classList?.contains("wallet-back")) {
     state.walletChart = null;
     state.walletPicker = null;
@@ -5135,6 +5334,31 @@ async function onClick(event) {
     state.timeChart.picker = state.timeChart.picker?.key === "end" ? { key: "end", month: String(parts?.date || chartToday()).slice(0, 7) } : state.timeChart.picker;
     paintTimeChart();
     scheduleTimeLoad();
+    return;
+  }
+  if (act === "close-pnl") {
+    state.pnl = null;
+    paintPnl();
+    return;
+  }
+  if (act === "buyer-pnl" || act === "buyer-pnl-one") {
+    const selected = act === "buyer-pnl-one" ? Number(button.dataset.id) : (state.buyerFilter !== "all" ? Number(state.buyerFilter) : 0);
+    const buyer = (state.data?.buyers || []).find((item) => selected && item.id === selected) || (state.data?.buyers || [])[0];
+    if (!buyer) {
+      toast("Add a buyer first");
+      return;
+    }
+    openBuyerPnl(buyer.id);
+    return;
+  }
+  if (act === "pnl-month") {
+    if (!state.pnl) return;
+    const next = shiftMonth(state.pnl.month, Number(button.dataset.delta) || 0);
+    const today = pnlNow().month;
+    if (next > today || next < "2020-01") return;
+    state.pnl.month = next;
+    state.pnl.monthPinned = true;
+    paintPnl();
     return;
   }
   if (act === "close-wallet") {
@@ -5368,6 +5592,42 @@ async function onClick(event) {
   if (act === "add-buyer") {
     state.modal = { mode: "buyer-add" };
     paintModal();
+    return;
+  }
+  if (act === "toggle-buyer") {
+    const buyer = (state.data.buyers || []).find((item) => item.id === Number(button.dataset.id));
+    if (!buyer || state.modal?.mode !== "manage-buyers") return;
+    const enabled = Number(buyer.enabled) === 0 ? 1 : 0;
+    try {
+      await api(`/api/buyers/${buyer.id}`, { method: "PATCH", body: { enabled } });
+    } catch (error) {
+      toast(error.message);
+      return;
+    }
+    buyer.enabled = enabled;
+    state.forceView = true;
+    paint();
+    state.forceView = false;
+    toast(enabled ? "Buyer enabled" : "Buyer disabled");
+    try { await load({ fresh: true }); } catch { /* the switch already shows the saved state */ }
+    return;
+  }
+  if (act === "toggle-rival") {
+    const rival = (state.data.competitors || []).find((item) => item.id === Number(button.dataset.id));
+    if (!rival) return;
+    const enabled = Number(rival.enabled) === 0 ? 1 : 0;
+    try {
+      await api(`/api/competitors/${rival.id}`, { method: "PATCH", body: { enabled } });
+    } catch (error) {
+      toast(error.message);
+      return;
+    }
+    rival.enabled = enabled;
+    state.forceView = true;
+    paint();
+    state.forceView = false;
+    toast(enabled ? "Rival enabled" : "Rival disabled");
+    try { await load({ fresh: true }); } catch { /* the switch already shows the saved state */ }
     return;
   }
   if (act === "edit-buyer") {

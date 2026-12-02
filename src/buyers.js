@@ -257,6 +257,7 @@ async function readRange(buyers, tokenRows, fromBlock, toBlock) {
 async function tick() {
   const buyers = listBuyers();
   if (!buyers.length) return;
+  const watching = buyers.filter((buyer) => Number(buyer.enabled) !== 0);
   const head = Number(BigInt(await rpc("eth_blockNumber", [])));
   if (!head) return;
   const saved = Number(getSettings().buyerSeenBlock) || 0;
@@ -267,7 +268,11 @@ async function tick() {
   if (saved >= head) return;
   const fromBlock = saved + 1;
   const toBlock = Math.min(head, fromBlock + 5);
-  const trades = await readRange(buyers, listTrackedTokens(), fromBlock, toBlock);
+  if (!watching.length) {
+    saveSettings({ buyerSeenBlock: String(toBlock) });
+    return;
+  }
+  const trades = await readRange(watching, listTrackedTokens(), fromBlock, toBlock);
   const fresh = saveBuyerTrades(trades);
   saveSettings({ buyerSeenBlock: String(toBlock) });
   if (fresh.length) notifyBuyerTrades(fresh);

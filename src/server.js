@@ -9,6 +9,7 @@ import {
   deployerDetail,
   getBuyer,
   getCompetitor,
+  buyerPnlDays,
   listBuyerTradesByBuyer,
   listBuyerTradesInRange,
   listTokenTouches,
@@ -186,6 +187,7 @@ app.patch("/api/buyers/:id", (req, res) => {
     fields.address = address;
   }
   if (req.body.label != null) fields.label = String(req.body.label).trim();
+  if (req.body.enabled != null) fields.enabled = req.body.enabled ? 1 : 0;
   try {
     res.json(updateBuyer(id, fields));
   } catch (error) {
@@ -226,6 +228,12 @@ app.get("/api/buyers/:id/trades", (req, res) => {
   const buyer = getBuyer(Number(req.params.id));
   if (!buyer) return res.status(404).json({ error: "Buyer not found." });
   res.json({ buyer, trades: listBuyerTradesByBuyer(buyer.id) });
+});
+
+app.get("/api/buyers/:id/pnl", (req, res) => {
+  const buyer = getBuyer(Number(req.params.id));
+  if (!buyer) return res.status(404).json({ error: "Buyer not found." });
+  res.json({ buyer, zone: 9, days: buyerPnlDays(buyer.id, 9) });
 });
 
 app.delete("/api/buyers/:id", (req, res) => {
