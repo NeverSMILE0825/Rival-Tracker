@@ -1363,14 +1363,14 @@ function viewBuyers() {
     <div class="section-label section-gap">Trades</div>
     ${dataTable(
       [
-        { label: `Time (${zoneLabel()})`, key: "time", type: "number" },
-        { label: "Type", key: "type", type: "text" },
-        { label: "MCap", key: "mcap", type: "number", align: "right" },
-        { label: "Amount", key: "amount", type: "number", align: "right" },
-        { label: "Token", key: "token", type: "text" },
-        { label: "Buyer", key: "buyer", type: "text" },
-        { label: "Transaction", key: "tx", type: "text" },
-        { label: "Dextools", plain: true },
+        { label: `Time (${zoneLabel()})`, key: "time", type: "number", width: "14%" },
+        { label: "Type", key: "type", type: "text", width: "7%" },
+        { label: "MCap", key: "mcap", type: "number", align: "right", width: "9%" },
+        { label: "Amount", key: "amount", type: "number", align: "right", width: "15%" },
+        { label: "Token", key: "token", type: "text", width: "18%" },
+        { label: "Buyer", key: "buyer", type: "text", width: "14%" },
+        { label: "Transaction", key: "tx", type: "text", width: "12%" },
+        { label: "Dextools", plain: true, width: "11%" },
       ],
       listedBuyerRows(),
       buyerTradeRow,

@@ -73,6 +73,10 @@ body[data-route="tokens"] .token-line { display: flex; align-items: center; min-
 body[data-route="tokens"] .token-name { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 body[data-route="tokens"] .paid-badges { flex-wrap: nowrap; max-width: 100%; overflow: hidden; }
 body[data-route="tokens"] .token-thumb { width: 48px; height: 24px; }
+body[data-route="buyers"] .table-scroll { overflow-x: hidden; }
+body[data-route="buyers"] table { width: 100%; table-layout: fixed; }
+body[data-route="buyers"] th,
+body[data-route="buyers"] td { overflow: hidden; text-overflow: ellipsis; }
 .page-head { margin-bottom: 8px; }
 .kicker { margin: 0 0 8px; color: var(--cyan); font-size: 12px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
 .page-head h2 { margin: 0; font-size: 40px; line-height: 1; letter-spacing: -0.045em; font-weight: 800; }
@@ -305,6 +309,7 @@ td.paid-cell { white-space: nowrap; }
 }
 .link-pill:hover { border-color: rgba(255,255,255,0.24); text-decoration: none; color: var(--text); }
 .links { display: flex; gap: 8px; align-items: center; }
+td.links { display: table-cell; }
 .pager {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 10px 12px; border-top: 1px solid var(--line); background: #0c1228;
