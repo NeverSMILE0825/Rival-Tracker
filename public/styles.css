@@ -461,6 +461,8 @@ body[data-route="rivals"] .rival-board .table-scroll { overflow-x: hidden; }
 .rival-board td.live { color: var(--green); }
 .rival-board td.thin { color: var(--amber); }
 .rival-board td.rug { color: var(--red); }
+td.num.up { color: var(--green); }
+td.num.down { color: var(--red); }
 .rival-board .scan-cell { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .rival-board .scan-meta { display: flex; gap: 8px; min-width: 0; color: var(--muted); font-size: 11px; }
 .rival-board .scan-eta { flex: none; max-width: 58%; color: var(--amber); font-weight: 700; }
@@ -515,6 +517,8 @@ body[data-route="rivals"] .rival-board .table-scroll { overflow-x: hidden; }
 .metric { background: #0a1024; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; min-width: 0; }
 .metric span { display: block; color: var(--muted); font-size: 11px; letter-spacing: 0.07em; text-transform: uppercase; }
 .metric strong { display: block; margin-top: 5px; font-size: 16px; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.metric strong.up { color: var(--green); }
+.metric strong.down { color: var(--red); }
 .action-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
 .action {
   display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 12px;

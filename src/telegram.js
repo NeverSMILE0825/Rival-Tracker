@@ -196,6 +196,24 @@ function exactSol(lamports) {
   return frac ? `${whole}.${frac}` : String(whole);
 }
 
+function solPnl(launchLamports, rugLamports) {
+  if (!launchLamports || !rugLamports) return "";
+  let launch = 0n;
+  let rug = 0n;
+  try {
+    launch = BigInt(launchLamports);
+    rug = BigInt(rugLamports);
+  } catch {
+    return "";
+  }
+  const delta = rug - launch;
+  const text = exactSol(delta < 0n ? -delta : delta);
+  if (!text) return "";
+  if (delta > 0n) return `+${text}`;
+  if (delta < 0n) return `-${text}`;
+  return "0";
+}
+
 export async function notifySolLaunch(token) {
   const settings = getSettings();
   if (settings.telegramAlerts !== "1") return false;
@@ -249,6 +267,7 @@ export async function notifySolRug(token) {
     title: "RUGGED",
     note: "Solana",
     sol: token.rug_lamports ? `${exactSol(token.rug_lamports)} after rug` : "",
+    pnl: solPnl(token.launch_lamports, token.rug_lamports),
     symbol: token.symbol,
     name: token.name,
     market: {
@@ -1113,6 +1132,7 @@ function caption(info) {
     `$${bold(symbol)}${name ? ` — ${esc(name)}` : ""}`,
     info.note ? esc(info.note) : "",
     info.sol ? `◎ ${esc(info.sol)} SOL` : "",
+    info.pnl ? `📈 PnL ${esc(info.pnl)} SOL` : "",
     `💰 MC ${cap} · 💧 Liq ${liq}${info.age ? ` · 🕐 ${esc(info.age)}` : ""}`,
     [move ? `📈 24h ${move}` : "", rank].filter(Boolean).join(" · "),
     clock ? `🕐 Event ${esc(clock)}` : "",

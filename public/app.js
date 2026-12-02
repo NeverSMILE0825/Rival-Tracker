@@ -178,10 +178,27 @@ function formatSol(lamports) {
   } catch {
     return "";
   }
-  if (value < 0n) return "";
+  if (value < 0n) value = -value;
   const whole = value / 1000000000n;
   const frac = (value % 1000000000n).toString().padStart(9, "0").replace(/0+$/, "");
   return frac ? `${whole}.${frac}` : String(whole);
+}
+
+function formatSolPnl(launchLamports, rugLamports) {
+  if (!launchLamports || !rugLamports) return "";
+  let launch = 0n;
+  let rug = 0n;
+  try {
+    launch = BigInt(launchLamports);
+    rug = BigInt(rugLamports);
+  } catch {
+    return "";
+  }
+  const delta = rug - launch;
+  const text = formatSol(delta);
+  if (delta > 0n) return `+${text}`;
+  if (delta < 0n) return `-${text}`;
+  return "0";
 }
 
 function formatCap(value) {
@@ -879,17 +896,18 @@ function viewSolTokens() {
     </div>
     ${dataTable(
       [
-        { label: "Status", key: "status", type: "text", width: "7%" },
-        { label: "Token", key: "symbol", type: "text", width: "12%" },
-        { label: "Rival", key: "rival", type: "text", width: "8%" },
-        { label: `Launched (${zoneLabel()})`, key: "launched", type: "number", width: "12%" },
-        { label: "Launch SOL", key: "launchSol", type: "number", align: "right", width: "11%" },
-        { label: "Rug SOL", key: "rugSol", type: "number", align: "right", width: "11%" },
-        { label: "Liquidity", key: "liquidity", type: "number", align: "right", width: "9%" },
-        { label: "MCap", key: "mcap", type: "number", align: "right", width: "9%" },
-        { label: "24h", key: "change", type: "number", align: "right", width: "7%" },
+        { label: "Status", key: "status", type: "text", width: "6%" },
+        { label: "Token", key: "symbol", type: "text", width: "11%" },
+        { label: "Rival", key: "rival", type: "text", width: "7%" },
+        { label: `Launched (${zoneLabel()})`, key: "launched", type: "number", width: "11%" },
+        { label: "Launch SOL", key: "launchSol", type: "number", align: "right", width: "9%" },
+        { label: "Rug SOL", key: "rugSol", type: "number", align: "right", width: "9%" },
+        { label: "PnL", key: "pnlSol", type: "number", align: "right", width: "9%" },
+        { label: "Liquidity", key: "liquidity", type: "number", align: "right", width: "8%" },
+        { label: "MCap", key: "mcap", type: "number", align: "right", width: "8%" },
+        { label: "24h", key: "change", type: "number", align: "right", width: "6%" },
         { label: "Paid", key: "paid", type: "number", width: "6%" },
-        { label: "Links", plain: true, width: "8%" },
+        { label: "Links", plain: true, width: "10%" },
       ],
       displaySolRows(),
       solTokenRow,
@@ -936,6 +954,7 @@ function displaySolRows() {
       change: numberOrNull(token.price_change_24h),
       launchSol: token.launch_lamports ? Number(token.launch_lamports) : null,
       rugSol: token.rug_lamports ? Number(token.rug_lamports) : null,
+      pnlSol: token.launch_lamports && token.rug_lamports ? Number(token.rug_lamports) - Number(token.launch_lamports) : null,
       launchLamports: token.launch_lamports || "",
       rugLamports: token.rug_lamports || "",
       paid: (token.payments || []).reduce((latest, payment) => Math.max(latest, Number(payment.paid_at) || 0), 0) || null,
@@ -959,6 +978,7 @@ function solTokenRow(token) {
     <td>${esc(formatKst(token.launched, true))}</td>
     <td class="num" title="${esc(formatSol(token.launchLamports) ? `${formatSol(token.launchLamports)} SOL` : "")}">${esc(formatSol(token.launchLamports) || "—")}</td>
     <td class="num" title="${esc(formatSol(token.rugLamports) ? `${formatSol(token.rugLamports)} SOL` : "")}">${esc(formatSol(token.rugLamports) || "—")}</td>
+    <td class="num ${token.pnlSol > 0 ? "up" : token.pnlSol < 0 ? "down" : ""}" title="${esc(formatSolPnl(token.launchLamports, token.rugLamports) ? `${formatSolPnl(token.launchLamports, token.rugLamports)} SOL` : "Rug balance minus launch balance")}">${esc(formatSolPnl(token.launchLamports, token.rugLamports) || "—")}</td>
     <td class="num">${esc(formatUsd(token.liquidity))}</td>
     <td class="num">${esc(formatCap(token.mcap) || "—")}</td>
     <td class="num">${changeCell(token.change)}</td>
@@ -1312,6 +1332,7 @@ function sortValue(row, key) {
   if (key === "paid") return row.paid;
   if (key === "launchSol") return row.launchSol;
   if (key === "rugSol") return row.rugSol;
+  if (key === "pnlSol") return row.pnlSol;
   if (key === "gmgn") return [row.gmgnStage, row.gmgnLaunchpad, row.gmgnSafety].filter(Boolean).join(" ");
   return "";
 }
@@ -4979,6 +5000,7 @@ function paintSolDrawer(root) {
       ${metric("Rival", token.rival || "—")}
       ${metric("Launch SOL", formatSol(token.launch_lamports) ? `${formatSol(token.launch_lamports)} SOL` : "—")}
       ${metric("Rug SOL", formatSol(token.rug_lamports) ? `${formatSol(token.rug_lamports)} SOL` : "—")}
+      ${metric("PnL", formatSolPnl(token.launch_lamports, token.rug_lamports) ? `${formatSolPnl(token.launch_lamports, token.rug_lamports)} SOL` : "—", formatSolPnl(token.launch_lamports, token.rug_lamports).startsWith("+") ? "up" : formatSolPnl(token.launch_lamports, token.rug_lamports).startsWith("-") ? "down" : "")}
     </div>
     <div class="action-row">
       <a class="action" href="${dex}" target="_blank" rel="noreferrer">Dexscreener</a>

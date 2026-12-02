@@ -2542,7 +2542,7 @@ export function saveSolToken(fields) {
 }
 
 export function updateSolMarket(address, fields) {
-  const current = db.prepare("SELECT status, peak_liquidity_usd, rug_lamports, last_sell_lamports FROM sol_tokens WHERE address = ?").get(address);
+  const current = db.prepare("SELECT status, peak_liquidity_usd FROM sol_tokens WHERE address = ?").get(address);
   if (!current) return { becameRugged: false };
   const liquidity = Number(fields.liquidityUsd);
   const floor = Number(fields.floor) > 0 ? Number(fields.floor) : 1500;
@@ -2571,19 +2571,7 @@ export function updateSolMarket(address, fields) {
          image_url = CASE WHEN ? != '' THEN ? ELSE image_url END,
          website = CASE WHEN ? != '' THEN ? ELSE website END,
          twitter = CASE WHEN ? != '' THEN ? ELSE twitter END,
-         market_at = ?,
-         rug_lamports = CASE
-           WHEN rug_lamports = '' AND ? = 1 AND last_sell_lamports != '' THEN last_sell_lamports
-           ELSE rug_lamports
-         END,
-         rug_at = CASE
-           WHEN rug_at IS NULL AND ? = 1 AND last_sell_lamports != '' THEN ?
-           ELSE rug_at
-         END,
-         rug_alerted = CASE
-           WHEN rug_lamports = '' AND ? = 1 AND last_sell_lamports != '' THEN 1
-           ELSE rug_alerted
-         END
+         market_at = ?
      WHERE address = ?`,
   ).run(
     fields.name || "",
@@ -2607,13 +2595,9 @@ export function updateSolMarket(address, fields) {
     fields.twitter || "",
     fields.twitter || "",
     nowSec(),
-    becameRugged ? 1 : 0,
-    becameRugged ? 1 : 0,
-    nowSec(),
-    becameRugged ? 1 : 0,
     address,
   );
-  return { becameRugged: becameRugged && !current.rug_lamports && Boolean(current.last_sell_lamports) };
+  return { becameRugged };
 }
 
 export function saveSolLaunchBalance(address, lamports, tx) {
@@ -2656,12 +2640,19 @@ export function markSolRugSearched(address) {
   db.prepare("UPDATE sol_tokens SET rug_tx = 'none' WHERE address = ? AND rug_lamports = '' AND rug_tx = ''").run(address);
 }
 
+export function resetSolRugBalances() {
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'solPnlRug'").get();
+  if (row) return;
+  db.prepare("UPDATE sol_tokens SET rug_lamports = '', rug_tx = '', rug_at = NULL, rug_alerted = 0, last_sell_lamports = ''").run();
+  db.prepare("INSERT INTO settings(key, value) VALUES('solPnlRug', '1')").run();
+}
+
 export function listSolBalanceTargets() {
   return db
     .prepare(
       `SELECT t.address, t.dev, t.created_at, t.launch_lamports, t.rug_lamports, t.rug_tx, t.rug_alerted, t.rug_at,
               t.symbol, t.name, t.market_cap, t.liquidity_usd, t.price_change_24h, t.image_url,
-              t.website, t.twitter, r.label AS rival
+              t.website, t.twitter, t.pair_address, r.label AS rival
        FROM sol_tokens t
        JOIN sol_rivals r ON r.id = t.rival_id
        ORDER BY COALESCE(t.created_at, 0) DESC`,

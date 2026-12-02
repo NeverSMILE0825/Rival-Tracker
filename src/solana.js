@@ -12,12 +12,11 @@ import {
   markSolLaunchAlerted,
   markSolPaidAlerted,
   markSolRugAlerted,
-  markSolRugSearched,
   markSolSeen,
   saveSolLaunchBalance,
   saveSolPaid,
+  resetSolRugBalances,
   saveSolRugBalance,
-  saveSolSellBalance,
   saveSolToken,
   setSolCursor,
   solPaidBaseline,
@@ -221,26 +220,15 @@ function accountKeys(tx) {
   return (tx?.transaction?.message?.accountKeys || []).map((key) => (typeof key === "string" ? key : key.pubkey));
 }
 
-function postLamports(tx, owner) {
+function lamportsAt(tx, owner, side) {
   const index = accountKeys(tx).indexOf(owner);
   if (index < 0) return "";
-  const value = tx?.meta?.postBalances?.[index];
+  const value = tx?.meta?.[side]?.[index];
   return Number.isInteger(value) && value >= 0 ? String(value) : "";
 }
 
-function ownedRaw(rows, mint, owner) {
-  let total = 0n;
-  let seen = false;
-  for (const row of rows || []) {
-    if (row.mint !== mint || row.owner !== owner) continue;
-    seen = true;
-    try {
-      total += BigInt(row.uiTokenAmount?.amount || "0");
-    } catch {
-      // A missing raw amount is not a balance.
-    }
-  }
-  return seen ? total : null;
+function postLamports(tx, owner) {
+  return lamportsAt(tx, owner, "postBalances");
 }
 
 function createsMint(tx, mint) {
@@ -249,21 +237,22 @@ function createsMint(tx, mint) {
   return mintsOf(tx).includes(mint);
 }
 
+function rugsPool(tx, mint) {
+  const logs = tx?.meta?.logMessages || [];
+  if (logs.some((line) => /Instruction: Migrate\b/.test(line))) return false;
+  if (!logs.some((line) => /Instruction: (?:Withdraw|RemoveLiquidity|RemoveAllLiquidity|DecreaseLiquidity(?:V2)?)\b/.test(line))) return false;
+  if (createsMint(tx, mint)) return false;
+  return mintsOf(tx).includes(mint);
+}
+
 function applyTxBalances(tx, dev, signature, blockTime) {
   const sol = postLamports(tx, dev);
   if (!sol) return;
+  const fresh = blockTime > 0 && nowSec() - blockTime <= 15 * 60;
   const tracked = listSolBalanceTargets().filter((token) => token.dev === dev);
   for (const token of tracked) {
     if (createsMint(tx, token.address)) saveSolLaunchBalance(token.address, sol, signature);
-    const before = ownedRaw(tx.meta?.preTokenBalances, token.address, dev);
-    if (before == null) continue;
-    const after = ownedRaw(tx.meta?.postTokenBalances, token.address, dev) ?? 0n;
-    if (after >= before) continue;
-    saveSolSellBalance(token.address, sol);
-    if (after === 0n) {
-      const fresh = blockTime > 0 && nowSec() - blockTime <= 15 * 60;
-      saveSolRugBalance(token.address, sol, signature, blockTime, fresh ? 0 : 1);
-    }
+    if (rugsPool(tx, token.address)) saveSolRugBalance(token.address, sol, signature, blockTime, fresh ? 0 : 1);
   }
 }
 
@@ -614,37 +603,31 @@ async function fillMissingLaunch() {
   }
 }
 
+const rugChecked = new Map();
+
 async function fillMissingRug() {
-  const open = listSolBalanceTargets().filter((token) => !token.rug_lamports && !token.rug_tx && token.dev);
+  const now = Date.now();
+  const open = listSolBalanceTargets().filter((token) => !token.rug_lamports && token.pair_address && token.dev && now - (rugChecked.get(token.address) || 0) > 20000);
   if (!open.length) return;
   const token = open[rugCursor % open.length];
   rugCursor += 1;
-  let cursor = "";
-  for (let page = 0; page < 6; page += 1) {
-    const pageUrl = `/vas/api/v1/wallet_activity/sol?wallet=${token.dev}&token=${token.address}&limit=50&type=sell${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
-    const sells = await gmgnEvaluate(`(async () => {
-      const response = await fetch(${JSON.stringify(pageUrl)}, {
-        credentials: "include",
-        headers: { accept: "application/json" }
-      });
-      if (!response.ok) return null;
-      const json = await response.json();
-      const data = json.data || {};
-      const rows = data.activities || [];
-      const close = rows.find((row) => row && Number(row.is_open_or_close) === 1 && row.tx_hash);
-      return { next: data.next || "", sig: close ? String(close.tx_hash) : "", ts: close ? Number(close.timestamp) || 0 : 0 };
-    })()`).catch(() => null);
-    if (!sells) return;
-    if (sells.sig) {
-      const tx = await readTx(sells.sig).catch(() => null);
-      if (!tx) return;
-      applyTxBalances(tx, token.dev, sells.sig, unixTime(sells.ts));
-      if (listSolBalanceTargets().some((row) => row.address === token.address && row.rug_lamports)) return;
-    }
-    if (!sells.next || sells.next === cursor) break;
-    cursor = sells.next;
+  rugChecked.set(token.address, now);
+  const signatures = await rpc("getSignaturesForAddress", [token.pair_address, { limit: 20, commitment: "confirmed" }]);
+  if (!Array.isArray(signatures)) return;
+  let fetched = 0;
+  for (const row of signatures) {
+    if (row.err) continue;
+    if (token.created_at && (row.blockTime || 0) > 0 && row.blockTime < token.created_at - 30) break;
+    fetched += 1;
+    if (fetched > 8) break;
+    const tx = await readTx(row.signature).catch(() => null);
+    if (!tx || !rugsPool(tx, token.address)) continue;
+    const sol = postLamports(tx, token.dev);
+    if (!sol) continue;
+    const fresh = row.blockTime > 0 && nowSec() - row.blockTime <= 15 * 60;
+    saveSolRugBalance(token.address, sol, row.signature, row.blockTime || 0, fresh ? 0 : 1);
+    return;
   }
-  markSolRugSearched(token.address);
 }
 
 
@@ -667,6 +650,7 @@ async function deliverRugs() {
 
 async function runSolWatch() {
   seedRivals();
+  resetSolRugBalances();
   const baseline = solPaidBaseline();
   console.log("Solana rivals are watched on their own, apart from Ethereum scans");
   const historyLoop = async () => {
