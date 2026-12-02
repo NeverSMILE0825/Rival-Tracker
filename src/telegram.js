@@ -174,6 +174,89 @@ export async function notifyPaid(payment) {
   return true;
 }
 
+function solLinks(mint) {
+  const address = String(mint || "").trim();
+  return {
+    dexscreener: `https://dexscreener.com/solana/${address}`,
+    gmgn: `https://gmgn.ai/sol/token/${address}`,
+    solscan: `https://solscan.io/token/${address}`,
+  };
+}
+
+export async function notifySolLaunch(token) {
+  const settings = getSettings();
+  if (settings.telegramAlerts !== "1") return false;
+  const since = Number(settings.telegramSince) || 0;
+  const launchedAt = Number(token.created_at) || 0;
+  if (!since || launchedAt + CLOCK_SKEW_SEC < since) return false;
+  const detectedAt = Number(token.detected_at) || nowSec();
+  if (launchedAt && detectedAt - launchedAt > 15 * 60) return false;
+  const links = solLinks(token.address);
+  if (token.website) links.website = token.website;
+  if (token.twitter) links.twitter = token.twitter;
+  const text = caption({
+    emoji: "🚀",
+    title: "NEW LAUNCH",
+    note: "Solana",
+    symbol: token.symbol,
+    name: token.name,
+    market: {
+      marketCap: token.market_cap,
+      liquidityUsd: token.liquidity_usd,
+      priceChange24h: token.price_change_24h,
+    },
+    age: ageLabel(launchedAt),
+    eventAt: launchedAt,
+    detectedAt,
+    rival: token.rival,
+    address: token.address,
+    links,
+  });
+  await sendTelegram(text, {
+    photo: token.image_url || "",
+    buttons: linkButtons(links),
+  });
+  return true;
+}
+
+export async function notifySolPaid(payment) {
+  const settings = getSettings();
+  if (settings.telegramAlerts !== "1") return false;
+  if (!String(settings.activityBotToken || "").trim()) return false;
+  const links = solLinks(payment.token_address);
+  if (payment.website) links.website = payment.website;
+  if (payment.twitter) links.twitter = payment.twitter;
+  const kind = paidKind(payment);
+  const when = Number(payment.paid_at) || Number(payment.created_at) || 0;
+  const detectedAt = nowSec();
+  const text = caption({
+    emoji: kind.emoji,
+    title: kind.title,
+    detail: payment.detail,
+    note: "Solana",
+    symbol: payment.symbol,
+    name: payment.name,
+    market: {
+      marketCap: payment.market_cap,
+      liquidityUsd: payment.liquidity_usd,
+      volume24h: payment.volume_24h,
+      priceChange24h: payment.price_change_24h,
+    },
+    age: ageLabel(when),
+    eventAt: when,
+    detectedAt,
+    rival: payment.rival,
+    address: payment.token_address,
+    links,
+  });
+  await sendTelegram(text, {
+    photo: payment.image_url || "",
+    buttons: linkButtons(links),
+    bot: "activity",
+  });
+  return true;
+}
+
 export async function notifyGmgn(activity) {
   const settings = getSettings();
   if (settings.telegramAlerts !== "1") return false;
@@ -1084,6 +1167,7 @@ function linkButtons(links) {
     ["DexScreener", links.dexscreener],
     ["Dextools", links.dextools],
     ["GMGN", links.gmgn],
+    ["Solscan", links.solscan],
     ["Etherscan", links.etherscan],
     ["Creator", links.creator],
     ["Website", links.website],
@@ -1102,6 +1186,7 @@ function linkLine(links) {
     ["DexScreener", links.dexscreener],
     ["Dextools", links.dextools],
     ["GMGN", links.gmgn],
+    ["Solscan", links.solscan],
     ["Etherscan", links.etherscan],
     ["Website", links.website],
     ["X", links.twitter],

@@ -38,6 +38,8 @@ const state = {
   timeChart: null,
   pnl: null,
   listPage: null,
+  rivalChain: "eth",
+  tokenChain: "eth",
 };
 
 const TITLES = {
@@ -453,6 +455,11 @@ function paintView() {
     state.tokenStatus,
     state.walletStatus,
     state.rival,
+    state.rivalChain,
+    state.tokenChain,
+    state.solRival || "all",
+    (state.data.solana?.rivals || []).map((rival) => `${rival.id}:${rival.label}:${Number(rival.enabled) === 0 ? 0 : 1}:${rival.tokens}:${rival.seen_at || 0}`).join(","),
+    (state.data.solana?.tokens || []).map((token) => `${token.address}:${token.market_cap || 0}:${token.status}:${(token.payments || []).length}`).join(","),
     state.etherscanMode,
     state.etherscanFileName,
     state.scanRangeMode || state.data?.settings?.scanRangeMode || "date",
@@ -798,10 +805,150 @@ function sumWei(fundings) {
   return (fundings || []).reduce((total, funding) => total + BigInt(funding.value_wei || 0), 0n).toString();
 }
 
-function viewTokens() {
+function chainChips(key) {
+  return `${chip(key, "eth", "Ethereum")}${chip(key, "sol", "Solana")}`;
+}
+
+function solData() {
+  return state.data.solana || { rivals: [], tokens: [] };
+}
+
+function viewSolRivals() {
+  const rivals = solData().rivals || [];
+  return `
+    <div class="toolbar">
+      <div class="chips">${chainChips("rivalChain")}</div>
+      ${iconAction({ kind: "add", label: "Add rival", act: "add-sol" })}
+    </div>
+    <div class="rivals">
+      ${rivals.length ? rivals.map(solRivalCard).join("") : `<div class="empty"><h3>No Solana rivals yet</h3><p>Add a dev wallet. New launches and Dexscreener payments show up here.</p></div>`}
+    </div>`;
+}
+
+function solRivalCard(rival) {
+  const fresh = Number(rival.seen_at) && Date.now() / 1000 - Number(rival.seen_at) < 30;
+  const last = Number(rival.lastLaunch) ? `Last launch ${formatKst(rival.lastLaunch, true)} ${zoneLabel()}` : "No launches yet";
+  return `<article class="card rival sol">
+    <i class="swatch" style="background:${esc(rival.color)}"></i>
+    <div>
+      <div class="name">${esc(rival.label)} ${Number(rival.enabled) === 0 ? `<span class="pill drained">paused</span>` : ""}</div>
+      <div class="addr">${esc(rival.address)} ${copyIcon(rival.address)}</div>
+      <div class="day-line muted">${esc(last)} · ${fresh ? "Watching" : "Connecting"}</div>
+      ${rival.notes ? `<div class="muted" style="margin-top:6px;white-space:normal">${esc(rival.notes)}</div>` : ""}
+    </div>
+    <div><b>${Number(rival.tokens) || 0}</b><div class="muted">tokens</div></div>
+    <div class="mini-actions">
+      <button class="switch ${Number(rival.enabled) === 0 ? "" : "on"}" type="button" data-act="toggle-sol" data-id="${rival.id}" aria-pressed="${Number(rival.enabled) === 0 ? "false" : "true"}" aria-label="${Number(rival.enabled) === 0 ? "Enable rival" : "Disable rival"}" title="${Number(rival.enabled) === 0 ? "Off" : "On"}"><span></span></button>
+      <a class="btn" href="https://gmgn.ai/sol/address/${esc(rival.address)}" target="_blank" rel="noreferrer">GMGN</a>
+      ${iconAction({ kind: "edit", label: "Edit", act: "edit-sol", id: rival.id })}
+      ${iconAction({ kind: "delete", label: "Delete", act: "remove-sol", id: rival.id })}
+    </div>
+  </article>`;
+}
+
+function viewSolTokens() {
+  const counts = solStatusCounts();
   return `
     <div class="toolbar">
       <div class="chips">
+        ${chainChips("tokenChain")}
+        ${chip("tokenStatus", "all", "All")}
+        ${chip("tokenStatus", "live", `Live ${counts.live}`)}
+        ${chip("tokenStatus", "thin", `Thin ${counts.thin}`)}
+        ${chip("tokenStatus", "unlisted", `No pool ${counts.unlisted}`)}
+      </div>
+      <select class="search" data-act="sol-rival" style="width:180px">${solRivalOptions()}</select>
+      <input class="search" data-act="query" placeholder="Search name, symbol, address" value="${esc(state.query)}" />
+      <label class="check"><input type="checkbox" data-act="paid-only" ${state.paidOnly ? "checked" : ""}/> Paid tokens</label>
+    </div>
+    ${dataTable(
+      [
+        { label: "Status", key: "status", type: "text", width: "9%" },
+        { label: "Token", key: "symbol", type: "text", width: "16%" },
+        { label: "Rival", key: "rival", type: "text", width: "10%" },
+        { label: `Launched (${zoneLabel()})`, key: "launched", type: "number", width: "16%" },
+        { label: "Liquidity", key: "liquidity", type: "number", align: "right", width: "12%" },
+        { label: "MCap", key: "mcap", type: "number", align: "right", width: "12%" },
+        { label: "24h", key: "change", type: "number", align: "right", width: "9%" },
+        { label: "Paid", key: "paid", type: "number", width: "8%" },
+        { label: "Links", plain: true, width: "8%" },
+      ],
+      displaySolRows(),
+      solTokenRow,
+      "No Solana tokens yet",
+      "Launches from Solana rivals land here, with Dexscreener info updates and boosts.",
+    )}`;
+}
+
+function solStatusCounts() {
+  const counts = { live: 0, thin: 0, unlisted: 0 };
+  for (const token of solData().tokens || []) {
+    if (counts[token.status] != null) counts[token.status] += 1;
+  }
+  return counts;
+}
+
+function solRivalOptions() {
+  const selected = state.solRival || "all";
+  const options = (solData().rivals || [])
+    .map((rival) => `<option value="${rival.id}" ${String(selected) === String(rival.id) ? "selected" : ""}>${esc(rival.label)}</option>`)
+    .join("");
+  return `<option value="all" ${selected === "all" ? "selected" : ""}>All rivals</option>${options}`;
+}
+
+function displaySolRows() {
+  const query = state.query.trim().toLowerCase();
+  const rows = (solData().tokens || [])
+    .filter((token) => state.tokenStatus === "all" || token.status === state.tokenStatus)
+    .filter((token) => !state.paidOnly || (token.payments && token.payments.length))
+    .filter((token) => state.solRival === "all" || state.solRival == null || String(token.rival_id) === String(state.solRival))
+    .filter((token) => {
+      if (!query) return true;
+      return `${token.name} ${token.symbol} ${token.address} ${token.rival}`.toLowerCase().includes(query);
+    })
+    .map((token) => ({
+      address: token.address,
+      symbol: token.symbol || "",
+      name: token.name || "",
+      status: token.status || "unlisted",
+      rival: token.rival || "",
+      launched: numberOrNull(token.created_at),
+      liquidity: numberOrNull(token.liquidity_usd),
+      mcap: positiveAmount(token.market_cap),
+      change: numberOrNull(token.price_change_24h),
+      paid: (token.payments || []).reduce((latest, payment) => Math.max(latest, Number(payment.paid_at) || 0), 0) || null,
+      payments: token.payments || [],
+      image: token.image_url || "",
+      dev: token.dev || "",
+      dex: token.dex || "",
+      website: token.website || "",
+      twitter: token.twitter || "",
+    }));
+  return sortTokenRows(rows);
+}
+
+function solTokenRow(token) {
+  const dex = `https://dexscreener.com/solana/${encodeURIComponent(token.address)}`;
+  const gmgn = `https://gmgn.ai/sol/token/${encodeURIComponent(token.address)}`;
+  return `<tr class="clickable" data-act="drawer-sol" data-address="${esc(token.address)}">
+    <td><span class="pill ${esc(token.status)}">${esc(token.status === "unlisted" ? "no pool" : token.status)}</span></td>
+    <td class="token-cell"><span class="token-name"><b>${esc(token.symbol || "—")}</b> <span class="muted">${esc(token.name)}</span></span></td>
+    <td>${esc(token.rival)}</td>
+    <td>${esc(formatKst(token.launched, true))}</td>
+    <td class="num">${esc(formatUsd(token.liquidity))}</td>
+    <td class="num">${esc(formatCap(token.mcap) || "—")}</td>
+    <td class="num">${changeCell(token.change)}</td>
+    <td class="paid-cell">${paidCell(token.payments, true)}</td>
+    <td><div class="row-links"><a class="link-pill" href="${dex}" target="_blank" rel="noreferrer">Dex</a><a class="link-pill" href="${gmgn}" target="_blank" rel="noreferrer">GMGN</a></div></td>
+  </tr>`;
+}
+
+function viewTokens() {
+  if (state.tokenChain === "sol") return viewSolTokens();
+  return `
+    <div class="toolbar">
+      <div class="chips">
+        ${chainChips("tokenChain")}
         ${chip("tokenStatus", "all", "All")}
         ${chip("tokenStatus", "live", `Live ${state.data.counts.live}`)}
         ${chip("tokenStatus", "thin", `Thin ${state.data.counts.thin}`)}
@@ -1560,8 +1707,12 @@ function ensureTrends() {
 }
 
 function viewRivals() {
+  if (state.rivalChain === "sol") return viewSolRivals();
   return `
-    <div class="toolbar">${iconAction({ kind: "add", label: "Add rival", act: "add" })}</div>
+    <div class="toolbar">
+      <div class="chips">${chainChips("rivalChain")}</div>
+      ${iconAction({ kind: "add", label: "Add rival", act: "add" })}
+    </div>
     <div class="rivals">
       ${state.data.competitors.map(rivalCard).join("")}
     </div>`;
@@ -2171,10 +2322,11 @@ function paintModal() {
     </form></div>`;
   } else {
     const rival = modal.rival || { label: "", address: "", notes: "", color: COLORS[0], enabled: 1 };
+    const solForm = modal.mode === "sol-add" || modal.mode === "sol-edit";
     root.innerHTML = `<div class="modal-back"><form class="modal" id="rival-form">
-      <h3>${modal.mode === "edit" ? "Edit rival" : "Add rival"}</h3>
+      <h3>${modal.mode === "edit" || modal.mode === "sol-edit" ? "Edit rival" : "Add rival"}</h3>
       <div class="field"><label>Name</label><input name="label" value="${esc(rival.label)}" required /></div>
-      <div class="field"><label>Address</label><input name="address" value="${esc(rival.address)}" required spellcheck="false" /></div>
+      <div class="field"><label>${solForm ? "Solana address" : "Address"}</label><input name="address" value="${esc(rival.address)}" required spellcheck="false" /></div>
       <div class="field"><label>Notes</label><textarea name="notes" rows="3">${esc(rival.notes || "")}</textarea></div>
       <div class="field"><label>Color</label><div class="colors">${COLORS.map((color) => `<button type="button" data-act="color" data-color="${color}" class="${rival.color === color ? "on" : ""}" style="background:${color}"></button>`).join("")}</div></div>
       ${modal.mode === "edit" ? `<label class="check"><input type="checkbox" name="enabled" ${rival.enabled ? "checked" : ""}/> Include in Scan all</label>` : ""}
@@ -4744,6 +4896,42 @@ async function loadTokenStory(address) {
   }
 }
 
+function paintSolDrawer(root) {
+  const token = (solData().tokens || []).find((item) => item.address === state.drawer.address);
+  const signature = JSON.stringify(state.drawer) + JSON.stringify(token || null);
+  if (root.dataset.sig === signature) return;
+  root.dataset.sig = signature;
+  if (!token) return;
+  const dex = `https://dexscreener.com/solana/${encodeURIComponent(token.address)}`;
+  const gmgn = `https://gmgn.ai/sol/token/${encodeURIComponent(token.address)}`;
+  const scan = `https://solscan.io/token/${encodeURIComponent(token.address)}`;
+  const dev = `https://gmgn.ai/sol/address/${encodeURIComponent(token.dev || "")}`;
+  root.innerHTML = `<div class="drawer-back"><aside class="drawer">
+    <div class="drawer-head"><span class="drawer-kicker">Solana token</span><button class="icon-close" data-act="close-drawer" aria-label="Close">×</button></div>
+    <div class="token-title"><div><h3>${esc(token.symbol || "Token")}</h3><p>${esc(token.name || "")}</p></div><span class="pill ${esc(token.status)}">${esc(token.status === "unlisted" ? "no pool" : token.status)}</span></div>
+    <div class="metrics">
+      ${metric("MCap", formatCap(token.market_cap) || "—")}
+      ${metric("Liquidity", formatUsd(token.liquidity_usd))}
+      ${metric("24h", formatChange(token.price_change_24h))}
+      ${metric("Rival", token.rival || "—")}
+    </div>
+    <div class="action-row">
+      <a class="action" href="${dex}" target="_blank" rel="noreferrer">Dexscreener</a>
+      <a class="action" href="${gmgn}" target="_blank" rel="noreferrer">GMGN</a>
+      <a class="action" href="${scan}" target="_blank" rel="noreferrer">Solscan</a>
+      ${token.dev ? `<a class="action" href="${dev}" target="_blank" rel="noreferrer">Dev</a>` : ""}
+      <button class="action" data-act="copy" data-value="${esc(token.address)}">Copy mint</button>
+    </div>
+    <div class="kv">
+      <span>Launched</span><div>${esc(formatKst(token.created_at, true))} ${zoneLabel()}</div>
+      <span>Dev</span><div class="addr">${esc(token.dev || "—")}</div>
+      <span>Pool</span><div>${esc(token.dex || "—")}</div>
+    </div>
+    <h4>Paid</h4>
+    ${paidCell(token.payments)}
+  </aside></div>`;
+}
+
 function paintDrawer() {
   let root = document.getElementById("drawer-root");
   if (!state.drawer) {
@@ -4754,6 +4942,10 @@ function paintDrawer() {
     root = document.createElement("div");
     root.id = "drawer-root";
     document.body.appendChild(root);
+  }
+  if (state.drawer.type === "sol-token") {
+    paintSolDrawer(root);
+    return;
   }
   const payload = state.drawer.type === "wallet"
     ? findDeployer(state.drawer.address)
@@ -4996,6 +5188,11 @@ function onInput(event) {
   }
   if (event.target.dataset.act === "rival") {
     state.rival = event.target.value;
+    resetPage();
+    paintView();
+  }
+  if (event.target.dataset.act === "sol-rival") {
+    state.solRival = event.target.value;
     resetPage();
     paintView();
   }
@@ -5242,11 +5439,13 @@ async function saveRival(form) {
   const data = Object.fromEntries(new FormData(form).entries());
   data.color = state.modal.color || state.modal.rival?.color || COLORS[0];
   if (form.enabled) data.enabled = form.enabled.checked;
+  const sol = state.modal.mode === "sol-add" || state.modal.mode === "sol-edit";
+  const base = sol ? "/api/sol/rivals" : "/api/competitors";
   try {
-    if (state.modal.mode === "edit") {
-      await api(`/api/competitors/${state.modal.id}`, { method: "PATCH", body: data });
+    if (state.modal.mode === "edit" || state.modal.mode === "sol-edit") {
+      await api(`${base}/${state.modal.id}`, { method: "PATCH", body: data });
     } else {
-      await api("/api/competitors", { method: "POST", body: data });
+      await api(base, { method: "POST", body: data });
     }
     state.modal = null;
     document.getElementById("modal").dataset.mode = "";
@@ -5262,11 +5461,12 @@ async function runConfirm() {
   const modal = state.modal;
   try {
     if (modal.kind === "delete") await api(`/api/competitors/${modal.id}`, { method: "DELETE" });
+    if (modal.kind === "delete-sol") await api(`/api/sol/rivals/${modal.id}`, { method: "DELETE" });
     if (modal.kind === "delete-buyer") await api(`/api/buyers/${modal.id}`, { method: "DELETE" });
     if (modal.kind === "purge") await api("/api/scan", { method: "POST", body: { id: modal.id, purge: true, rewind: true } });
     state.modal = null;
     document.getElementById("modal").dataset.mode = "";
-    toast(modal.kind === "delete" ? "Rival deleted" : modal.kind === "delete-buyer" ? "Buyer deleted" : "Rescan started");
+    toast(modal.kind === "delete" || modal.kind === "delete-sol" ? "Rival deleted" : modal.kind === "delete-buyer" ? "Buyer deleted" : "Rescan started");
     await load({ fresh: true });
   } catch (error) {
     toast(error.message);
@@ -5798,6 +5998,50 @@ async function onClick(event) {
     paintModal();
     return;
   }
+  if (act === "add-sol") {
+    state.modal = { mode: "sol-add", color: COLORS[1] };
+    paintModal();
+    return;
+  }
+  if (act === "edit-sol") {
+    const rival = (solData().rivals || []).find((item) => item.id === Number(button.dataset.id));
+    if (!rival) return;
+    state.modal = { mode: "sol-edit", id: rival.id, rival, color: rival.color };
+    paintModal();
+    return;
+  }
+  if (act === "toggle-sol") {
+    const rival = (solData().rivals || []).find((item) => item.id === Number(button.dataset.id));
+    if (!rival) return;
+    const enabled = Number(rival.enabled) === 0 ? 1 : 0;
+    try {
+      await api(`/api/sol/rivals/${rival.id}`, { method: "PATCH", body: { enabled } });
+    } catch (error) {
+      toast(error.message);
+      return;
+    }
+    rival.enabled = enabled;
+    state.forceView = true;
+    paint();
+    state.forceView = false;
+    toast(enabled ? "Rival enabled" : "Rival disabled");
+    try { await load({ fresh: true }); } catch { /* the switch already shows the saved state */ }
+    return;
+  }
+  if (act === "remove-sol") {
+    const rival = (solData().rivals || []).find((item) => item.id === Number(button.dataset.id));
+    if (!rival) return;
+    state.modal = {
+      mode: "confirm",
+      kind: "delete-sol",
+      id: rival.id,
+      title: `Delete ${rival.label}?`,
+      body: "This Solana rival and the tokens saved for that wallet are removed.",
+      confirm: "Delete",
+    };
+    paintModal();
+    return;
+  }
   if (act === "edit") {
     const rival = state.data.competitors.find((item) => item.id === Number(button.dataset.id));
     state.modal = { mode: "edit", id: rival.id, rival, color: rival.color };
@@ -5880,6 +6124,12 @@ async function onClick(event) {
     state.tokenStory = null;
     paintDrawer();
     loadTokenStory(button.dataset.address);
+    return;
+  }
+  if (act === "drawer-sol") {
+    event.preventDefault();
+    state.drawer = { type: "sol-token", address: button.dataset.address };
+    paintDrawer();
     return;
   }
   if (act === "fast") {

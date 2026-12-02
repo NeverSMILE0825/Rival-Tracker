@@ -449,7 +449,8 @@ tr.clickable:hover td { background: rgba(255,255,255,0.03); }
 .story li { display: flex; gap: 8px; align-items: baseline; }
 .story b { color: var(--lime); min-width: 16px; }
 .rival .addr { margin-top: 3px; }
-.scan-cell { grid-column: 1 / -1; }
+.card.rival.sol { grid-template-columns: 14px minmax(180px, 1.6fr) minmax(72px, 0.4fr) auto; }
+.row-links { display: flex; gap: 6px; align-items: center; }
 .scan-row { display: flex; align-items: center; gap: 10px; }
 .scan-meter { flex: 1; height: 6px; border-radius: 99px; background: rgba(255,255,255,0.08); overflow: hidden; }
 .scan-fill { height: 100%; width: 0; border-radius: inherit; background: var(--lime); transition: width 0.35s ease; }

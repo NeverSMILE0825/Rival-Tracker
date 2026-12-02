@@ -25,12 +25,17 @@ import {
   snapshot,
   updateBuyer,
   updateCompetitor,
+  createSolRival,
+  deleteSolRival,
+  getSolRival,
+  updateSolRival,
 } from "./db.js";
 import { refreshMarkets, startLiveMarkets } from "./market.js";
 import { startBuyerWatch } from "./buyers.js";
 import { startFastWatch } from "./fast.js";
 import { startAthWatch, startGmgnWatch } from "./gmgn.js";
 import { startPaidWatch } from "./paid.js";
+import { startSolWatch } from "./solana.js";
 import { startProfitWatch } from "./profit.js";
 import { autoScanTick, cachedScanRange, decorateScan, enqueueScan, getJob, refreshOne, startLiveTail, stopScan, warmScanRange } from "./scanner.js";
 import { headBlock } from "./chain.js";
@@ -651,6 +656,64 @@ app.post("/api/telegram/test", async (req, res) => {
   }
 });
 
+app.delete("/api/sol/rivals/:id", (req, res) => {
+  const id = Number(req.params.id);
+  if (!getSolRival(id)) return res.status(404).json({ error: "Rival not found." });
+  deleteSolRival(id);
+  res.json({ ok: true });
+});
+
+function solAddress(value) {
+  const address = String(value || "").trim();
+  return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address) ? address : "";
+}
+
+app.post("/api/sol/rivals", (req, res) => {
+  const address = solAddress(req.body.address);
+  const label = String(req.body.label || "").trim();
+  if (!address) return res.status(400).json({ error: "Enter a valid Solana address." });
+  if (!label) return res.status(400).json({ error: "Give this rival a name." });
+  try {
+    res.status(201).json(
+      createSolRival({
+        address,
+        label,
+        notes: String(req.body.notes || "").trim(),
+        color: String(req.body.color || "#ffb020"),
+      }),
+    );
+  } catch (error) {
+    if (String(error.message).includes("UNIQUE")) return res.status(409).json({ error: "That address is already in the list." });
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.patch("/api/sol/rivals/:id", (req, res) => {
+  const id = Number(req.params.id);
+  const current = getSolRival(id);
+  if (!current) return res.status(404).json({ error: "Rival not found." });
+  const fields = {};
+  if (req.body.address != null) {
+    const address = solAddress(req.body.address);
+    if (!address) return res.status(400).json({ error: "Enter a valid Solana address." });
+    fields.address = address;
+  }
+  if (req.body.label != null) {
+    const label = String(req.body.label).trim();
+    if (!label) return res.status(400).json({ error: "Give this rival a name." });
+    fields.label = label;
+  }
+  if (req.body.notes != null) fields.notes = String(req.body.notes);
+  if (req.body.color != null) fields.color = String(req.body.color);
+  if (req.body.enabled != null) fields.enabled = req.body.enabled ? 1 : 0;
+  try {
+    res.json(updateSolRival(id, fields));
+  } catch (error) {
+    if (String(error.message).includes("UNIQUE")) return res.status(409).json({ error: "That address is already in the list." });
+    res.status(500).json({ error: error.message });
+  }
+});
+
 app.use("/api", (_req, res) => {
   res.status(404).json({ error: "Not found" });
 });
@@ -659,6 +722,7 @@ const port = Number(process.env.PORT) || 4177;
 app.listen(port, "127.0.0.1", () => {
   console.log(`Rival Tracker running at http://127.0.0.1:${port}`);
   startPaidWatch();
+  startSolWatch();
   startFastWatch();
   startAthWatch();
   startGmgnWatch();

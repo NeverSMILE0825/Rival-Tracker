@@ -1106,6 +1106,60 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_token_paid_token ON token_paid(token_address);
   CREATE INDEX IF NOT EXISTS idx_token_paid_alerted ON token_paid(alerted);
+
+  CREATE TABLE IF NOT EXISTS sol_rivals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    address TEXT NOT NULL UNIQUE,
+    label TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    color TEXT NOT NULL DEFAULT '#ffb020',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    cursor_sig TEXT NOT NULL DEFAULT '',
+    seen_at INTEGER,
+    backfilled_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS sol_tokens (
+    address TEXT PRIMARY KEY,
+    rival_id INTEGER NOT NULL,
+    dev TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    symbol TEXT NOT NULL DEFAULT '',
+    created_at INTEGER,
+    created_tx TEXT NOT NULL DEFAULT '',
+    dex TEXT NOT NULL DEFAULT '',
+    pair_address TEXT NOT NULL DEFAULT '',
+    price_usd REAL,
+    liquidity_usd REAL,
+    market_cap REAL,
+    volume_24h REAL,
+    price_change_24h REAL,
+    txns_24h INTEGER,
+    status TEXT NOT NULL DEFAULT 'unlisted',
+    image_url TEXT NOT NULL DEFAULT '',
+    website TEXT NOT NULL DEFAULT '',
+    twitter TEXT NOT NULL DEFAULT '',
+    market_at INTEGER,
+    launch_alerted INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS sol_paid (
+    fingerprint TEXT PRIMARY KEY,
+    token_address TEXT NOT NULL,
+    source TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    amount INTEGER,
+    paid_at INTEGER,
+    detail TEXT NOT NULL,
+    alerted INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_sol_tokens_rival ON sol_tokens(rival_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_sol_paid_token ON sol_paid(token_address);
+  CREATE INDEX IF NOT EXISTS idx_sol_paid_alerted ON sol_paid(alerted);
 `);
 
 db.exec(`
@@ -2333,6 +2387,283 @@ function loadSnapshotCounts() {
   return snapshotCountCache;
 }
 
+export function listSolRivals() {
+  return db.prepare("SELECT * FROM sol_rivals ORDER BY id").all();
+}
+
+export function getSolRival(id) {
+  return db.prepare("SELECT * FROM sol_rivals WHERE id = ?").get(id);
+}
+
+export function getSolRivalByAddress(address) {
+  return db.prepare("SELECT * FROM sol_rivals WHERE address = ?").get(address);
+}
+
+export function ensureSolRival({ address, label, color }) {
+  const existing = getSolRivalByAddress(address);
+  if (existing) return existing;
+  const ts = nowSec();
+  db.prepare(
+    `INSERT INTO sol_rivals(address, label, notes, color, enabled, created_at, updated_at)
+     VALUES(?, ?, '', ?, 1, ?, ?)`,
+  ).run(address, label, color || "#ffb020", ts, ts);
+  return getSolRivalByAddress(address);
+}
+
+export function createSolRival({ address, label, notes, color }) {
+  const ts = nowSec();
+  const result = db
+    .prepare(
+      `INSERT INTO sol_rivals(address, label, notes, color, enabled, created_at, updated_at)
+       VALUES(?, ?, ?, ?, 1, ?, ?)`,
+    )
+    .run(address, label, notes || "", color || "#ffb020", ts, ts);
+  return getSolRival(Number(result.lastInsertRowid));
+}
+
+export function updateSolRival(id, fields) {
+  const current = getSolRival(id);
+  if (!current) return null;
+  const address = fields.address || current.address;
+  if (address !== current.address) {
+    db.prepare("UPDATE sol_rivals SET cursor_sig = '' WHERE id = ?").run(id);
+  }
+  db.prepare(
+    `UPDATE sol_rivals
+     SET address = ?, label = ?, notes = ?, color = ?, enabled = ?, updated_at = ?
+     WHERE id = ?`,
+  ).run(
+    address,
+    fields.label ?? current.label,
+    fields.notes ?? current.notes,
+    fields.color ?? current.color,
+    fields.enabled ?? current.enabled,
+    nowSec(),
+    id,
+  );
+  return getSolRival(id);
+}
+
+export function deleteSolRival(id) {
+  const mints = db.prepare("SELECT address FROM sol_tokens WHERE rival_id = ?").all(id);
+  for (const row of mints) db.prepare("DELETE FROM sol_paid WHERE token_address = ?").run(row.address);
+  db.prepare("DELETE FROM sol_tokens WHERE rival_id = ?").run(id);
+  db.prepare("DELETE FROM sol_rivals WHERE id = ?").run(id);
+}
+
+export function setSolCursor(id, signature) {
+  db.prepare("UPDATE sol_rivals SET cursor_sig = ?, seen_at = ?, updated_at = ? WHERE id = ?").run(
+    signature || "",
+    nowSec(),
+    nowSec(),
+    id,
+  );
+}
+
+export function markSolSeen(id) {
+  db.prepare("UPDATE sol_rivals SET seen_at = ? WHERE id = ?").run(nowSec(), id);
+}
+
+export function markSolBackfill(id) {
+  db.prepare("UPDATE sol_rivals SET backfilled_at = ? WHERE id = ?").run(nowSec(), id);
+}
+
+export function listUnalertedSolLaunches() {
+  return db
+    .prepare(
+      `SELECT t.address, r.label AS rival
+       FROM sol_tokens t
+       JOIN sol_rivals r ON r.id = t.rival_id
+       WHERE t.launch_alerted = 0`,
+    )
+    .all();
+}
+
+export function saveSolToken(fields) {
+  const address = String(fields.address || "").trim();
+  const existing = db.prepare("SELECT * FROM sol_tokens WHERE address = ?").get(address);
+  if (!existing) {
+    db.prepare(
+      `INSERT INTO sol_tokens(
+         address, rival_id, dev, name, symbol, created_at, created_tx, status, launch_alerted
+       ) VALUES(?, ?, ?, ?, ?, ?, ?, 'unlisted', 0)`,
+    ).run(
+      address,
+      fields.rivalId,
+      fields.dev,
+      fields.name || "",
+      fields.symbol || "",
+      Number(fields.createdAt) || null,
+      fields.createdTx || "",
+    );
+    return { inserted: true, token: db.prepare("SELECT * FROM sol_tokens WHERE address = ?").get(address) };
+  }
+  const createdAt = Number(fields.createdAt) || 0;
+  db.prepare(
+    `UPDATE sol_tokens
+     SET name = CASE WHEN name = '' THEN ? ELSE name END,
+         symbol = CASE WHEN symbol = '' THEN ? ELSE symbol END,
+         created_at = CASE WHEN created_at IS NULL OR (? > 0 AND ? < created_at) THEN ? ELSE created_at END,
+         created_tx = CASE WHEN created_tx = '' THEN ? ELSE created_tx END
+     WHERE address = ?`,
+  ).run(
+    fields.name || "",
+    fields.symbol || "",
+    createdAt,
+    createdAt,
+    createdAt || existing.created_at,
+    fields.createdTx || "",
+    address,
+  );
+  return { inserted: false, token: db.prepare("SELECT * FROM sol_tokens WHERE address = ?").get(address) };
+}
+
+export function updateSolMarket(address, fields) {
+  const liquidity = Number(fields.liquidityUsd);
+  const floor = Number(fields.floor) > 0 ? Number(fields.floor) : 1500;
+  let status = "unlisted";
+  if (Number.isFinite(liquidity) && liquidity >= floor) status = "live";
+  else if (Number.isFinite(liquidity) && liquidity > 0) status = "thin";
+  else if (fields.pairAddress) status = "thin";
+  db.prepare(
+    `UPDATE sol_tokens
+     SET name = CASE WHEN ? != '' THEN ? ELSE name END,
+         symbol = CASE WHEN ? != '' THEN ? ELSE symbol END,
+         dex = ?,
+         pair_address = ?,
+         price_usd = ?,
+         liquidity_usd = ?,
+         market_cap = ?,
+         volume_24h = ?,
+         price_change_24h = ?,
+         txns_24h = ?,
+         status = ?,
+         image_url = CASE WHEN ? != '' THEN ? ELSE image_url END,
+         website = CASE WHEN ? != '' THEN ? ELSE website END,
+         twitter = CASE WHEN ? != '' THEN ? ELSE twitter END,
+         market_at = ?
+     WHERE address = ?`,
+  ).run(
+    fields.name || "",
+    fields.name || "",
+    fields.symbol || "",
+    fields.symbol || "",
+    fields.dex || "",
+    fields.pairAddress || "",
+    Number.isFinite(Number(fields.priceUsd)) ? Number(fields.priceUsd) : null,
+    Number.isFinite(liquidity) ? liquidity : null,
+    Number(fields.marketCap) > 0 && Number(fields.marketCap) <= 1e12 ? Number(fields.marketCap) : null,
+    Number.isFinite(Number(fields.volume24h)) ? Number(fields.volume24h) : null,
+    Number.isFinite(Number(fields.priceChange24h)) ? Number(fields.priceChange24h) : null,
+    Number.isFinite(Number(fields.txns24h)) ? Number(fields.txns24h) : null,
+    status,
+    fields.imageUrl || "",
+    fields.imageUrl || "",
+    fields.website || "",
+    fields.website || "",
+    fields.twitter || "",
+    fields.twitter || "",
+    nowSec(),
+    address,
+  );
+}
+
+export function markSolLaunchAlerted(address) {
+  db.prepare("UPDATE sol_tokens SET launch_alerted = 1 WHERE address = ?").run(address);
+}
+
+export function listSolTokenMints() {
+  return db.prepare("SELECT address FROM sol_tokens").all().map((row) => row.address);
+}
+
+export function listRecentSolMints(since) {
+  return db
+    .prepare("SELECT address FROM sol_tokens WHERE COALESCE(created_at, 0) >= ? ORDER BY created_at DESC")
+    .all(since)
+    .map((row) => row.address);
+}
+
+export function solPaidBaseline() {
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'solPaidBaseline'").get();
+  const saved = Number(row?.value) || 0;
+  if (saved) return saved;
+  const now = nowSec();
+  db.prepare("INSERT INTO settings(key, value) VALUES('solPaidBaseline', ?)").run(String(now));
+  return now;
+}
+
+export function saveSolPaid(event) {
+  const paidAt = Number(event.paidAt) || 0;
+  const amount = event.amount == null ? null : Number(event.amount);
+  const silent = paidAt > 0 && paidAt < Number(event.baseline);
+  const stale = paidAt > 0 && nowSec() - paidAt > 180;
+  const hold = silent || stale;
+  const address = String(event.tokenAddress || "").trim();
+  const existing = db.prepare("SELECT paid_at, detail, amount, alerted FROM sol_paid WHERE fingerprint = ?").get(event.fingerprint);
+  if (!existing) {
+    const result = db
+      .prepare(
+        `INSERT OR IGNORE INTO sol_paid(
+           fingerprint, token_address, source, kind, amount, paid_at, detail, alerted, created_at
+         ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(event.fingerprint, address, event.source, event.kind, amount, paidAt || null, event.detail, hold ? 1 : 0, nowSec());
+    return Number(result.changes) > 0 && !hold;
+  }
+  return false;
+}
+
+export function listUnalertedSolPaid() {
+  return db
+    .prepare(
+      `SELECT p.*, t.symbol, t.name, t.dev, t.pair_address, t.liquidity_usd, t.market_cap, t.volume_24h,
+              t.price_change_24h, t.image_url, t.website, t.twitter, t.created_at, r.label AS rival
+       FROM sol_paid p
+       JOIN sol_tokens t ON t.address = p.token_address
+       JOIN sol_rivals r ON r.id = t.rival_id
+       WHERE p.alerted = 0
+       ORDER BY p.paid_at ASC`,
+    )
+    .all();
+}
+
+export function markSolPaidAlerted(fingerprint) {
+  db.prepare("UPDATE sol_paid SET alerted = 1 WHERE fingerprint = ?").run(fingerprint);
+}
+
+export function solSnapshot() {
+  const rivals = listSolRivals();
+  const counts = new Map(
+    db
+      .prepare("SELECT rival_id, COUNT(*) AS n, MAX(created_at) AS last_launch FROM sol_tokens GROUP BY rival_id")
+      .all()
+      .map((row) => [row.rival_id, row]),
+  );
+  const paidRows = db.prepare("SELECT * FROM sol_paid ORDER BY paid_at DESC").all();
+  const paidByToken = new Map();
+  for (const payment of paidRows) {
+    const list = paidByToken.get(payment.token_address) || [];
+    list.push(payment);
+    paidByToken.set(payment.token_address, list);
+  }
+  const tokens = db
+    .prepare(
+      `SELECT t.*, r.label AS rival, r.color AS rival_color
+       FROM sol_tokens t
+       JOIN sol_rivals r ON r.id = t.rival_id
+       ORDER BY COALESCE(t.created_at, 0) DESC`,
+    )
+    .all()
+    .map((token) => ({ ...token, payments: paidByToken.get(token.address) || [] }));
+  return {
+    rivals: rivals.map((rival) => {
+      const count = counts.get(rival.id) || {};
+      return { ...rival, tokens: count.n || 0, lastLaunch: count.last_launch || 0 };
+    }),
+    tokens,
+  };
+}
+
 export function snapshot() {
   const { deployerStatus, tokenStatus, trackedByRival } = loadSnapshotCounts();
   const dayboard = new Map(rivalDayboard().map((row) => [row.id, row]));
@@ -2484,6 +2815,7 @@ export function snapshot() {
       name: chat.name || chat.username || "Teammate",
       username: chat.username,
     })),
+    solana: solSnapshot(),
   };
 }
 
