@@ -10,6 +10,7 @@ import {
   getBuyer,
   getCompetitor,
   buyerPnlDays,
+  buyerPnlSlice,
   listBuyerTradesByBuyer,
   listBuyerTradesInRange,
   listTokenTouches,
@@ -233,6 +234,11 @@ app.get("/api/buyers/:id/trades", (req, res) => {
 app.get("/api/buyers/:id/pnl", (req, res) => {
   const buyer = getBuyer(Number(req.params.id));
   if (!buyer) return res.status(404).json({ error: "Buyer not found." });
+  const limit = Number(req.query.limit);
+  if (Number.isFinite(limit) && limit > 0) {
+    const after = Number(req.query.after) || 0;
+    return res.json({ buyer, zone: 9, ...buyerPnlSlice(buyer.id, after, limit, 9) });
+  }
   res.json({ buyer, zone: 9, days: buyerPnlDays(buyer.id, 9) });
 });
 

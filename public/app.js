@@ -4297,17 +4297,64 @@ function openBuyerPnl(buyerId) {
     return;
   }
   const unit = state.pnl?.unit === "usd" ? "usd" : "eth";
-  state.pnl = { buyerId: buyer.id, month: pnlNow().month, monthPinned: false, days: [], loading: true, error: "", unit };
+  state.pnl = { buyerId: buyer.id, month: pnlNow().month, monthPinned: false, days: [], loading: true, error: "", unit, progress: 0 };
   paintPnl();
   loadBuyerPnl(buyer.id);
 }
 
+let pnlLoad = 0;
+
+function mergePnlDays(map, rows) {
+  for (const row of rows || []) {
+    const bag = map.get(row.day) || { day: row.day, buyWei: 0n, sellWei: 0n, buyUsd: 0, sellUsd: 0, buys: 0, sells: 0 };
+    bag.buyWei += BigInt(row.buyWei || "0");
+    bag.sellWei += BigInt(row.sellWei || "0");
+    bag.buyUsd += Number(row.buyUsd) || 0;
+    bag.sellUsd += Number(row.sellUsd) || 0;
+    bag.buys += Number(row.buys) || 0;
+    bag.sells += Number(row.sells) || 0;
+    map.set(row.day, bag);
+  }
+}
+
+function finishPnlDays(map) {
+  const round = (value) => Math.round(Number(value) * 100) / 100;
+  return [...map.values()]
+    .sort((a, b) => a.day.localeCompare(b.day))
+    .map((day) => ({
+      day: day.day,
+      buyWei: day.buyWei.toString(),
+      sellWei: day.sellWei.toString(),
+      pnlWei: (day.sellWei - day.buyWei).toString(),
+      buyUsd: round(day.buyUsd),
+      sellUsd: round(day.sellUsd),
+      pnlUsd: round(day.sellUsd - day.buyUsd),
+      buys: day.buys,
+      sells: day.sells,
+    }));
+}
+
 async function loadBuyerPnl(buyerId) {
+  const token = ++pnlLoad;
+  const days = new Map();
+  let after = 0;
+  let read = 0;
   try {
-    const body = await api(`/api/buyers/${buyerId}/pnl`);
-    if (!state.pnl || Number(state.pnl.buyerId) !== Number(buyerId)) return;
-    state.pnl.days = body.days || [];
+    while (true) {
+      const body = await api(`/api/buyers/${buyerId}/pnl?after=${after}&limit=80`);
+      if (token !== pnlLoad || !state.pnl || Number(state.pnl.buyerId) !== Number(buyerId)) return;
+      mergePnlDays(days, body.days);
+      read += Number(body.count) || 0;
+      const total = Number(body.total) || 0;
+      state.pnl.progress = total > 0 ? Math.min(100, Math.round((read / total) * 100)) : 100;
+      paintPnl();
+      if (body.done || !body.count || body.next === after) break;
+      after = body.next;
+    }
+    if (token !== pnlLoad || !state.pnl || Number(state.pnl.buyerId) !== Number(buyerId)) return;
+    state.pnl.days = finishPnlDays(days);
     state.pnl.loading = false;
+    state.pnl.progress = 100;
     state.pnl.error = "";
     if (!state.pnl.monthPinned) {
       const today = pnlNow().month;
@@ -4316,7 +4363,7 @@ async function loadBuyerPnl(buyerId) {
     }
     paintPnl();
   } catch (error) {
-    if (!state.pnl || Number(state.pnl.buyerId) !== Number(buyerId)) return;
+    if (token !== pnlLoad || !state.pnl || Number(state.pnl.buyerId) !== Number(buyerId)) return;
     state.pnl.loading = false;
     state.pnl.error = error.message;
     paintPnl();
@@ -4335,7 +4382,7 @@ function paintPnl() {
     cal.buyerId,
     cal.month,
     cal.unit === "usd" ? "usd" : "eth",
-    cal.loading ? "loading" : "ready",
+    cal.loading ? `loading:${Math.round(Number(cal.progress) || 0)}` : "ready",
     cal.error || "",
     monthDays.map((day) => `${day.day}:${day.pnlWei}:${day.buys}:${day.sells}:${day.buyUsd}:${day.sellUsd}`).join(","),
   ].join("|");
@@ -4446,7 +4493,7 @@ function pnlCalendarHtml(cal, monthDays) {
     return `<div class="pnl-day ${tone}" style="--heat:${heat.toFixed(3)}" title="${esc(detail)}"><span class="pnl-date">${number}</span><span class="pnl-value"><b>${value}</b><small class="pnl-legs"><span>${esc(countWord(buys, "buy", "buys"))} · ${esc(buyText)}</span><span>${esc(countWord(sells, "sell", "sells"))} · ${esc(sellText)}</span></small></span></div>`;
   }).join("");
   const body = cal.loading
-    ? `<p class="muted pnl-note">Adding up this buyer's trades.</p>`
+    ? fetchProgress(cal.progress, "Adding up this buyer's trades")
     : cal.error
       ? `<p class="muted pnl-note">${esc(cal.error)}</p>`
       : `<div class="pnl-summary">
@@ -4937,7 +4984,7 @@ function onInput(event) {
     const id = Number(event.target.value);
     if (!state.pnl || id === Number(state.pnl.buyerId)) return;
     const unit = state.pnl.unit === "usd" ? "usd" : "eth";
-    state.pnl = { buyerId: id, month: pnlNow().month, monthPinned: false, days: [], loading: true, error: "", unit };
+    state.pnl = { buyerId: id, month: pnlNow().month, monthPinned: false, days: [], loading: true, error: "", unit, progress: 0 };
     paintPnl();
     loadBuyerPnl(id);
     return;

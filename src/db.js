@@ -145,6 +145,7 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_buyer_trades_time ON buyer_trades(timestamp DESC);
   CREATE INDEX IF NOT EXISTS idx_buyer_trades_token ON buyer_trades(token_address, timestamp);
+  CREATE INDEX IF NOT EXISTS idx_buyer_trades_buyer ON buyer_trades(buyer_id, id);
 
   CREATE TABLE IF NOT EXISTS alert_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -683,8 +684,7 @@ function roundUsd(value) {
   return Math.round(Number(value) * 100) / 100;
 }
 
-export function buyerPnlDays(buyerId, offsetHours = 9) {
-  const rows = db.prepare("SELECT timestamp, side, amount, amount_wei, amount_usd FROM buyer_trades WHERE buyer_id = ?").all(buyerId);
+function foldPnlRows(rows, offsetHours) {
   const days = new Map();
   for (const row of rows) {
     const time = Number(row.timestamp) || 0;
@@ -704,6 +704,10 @@ export function buyerPnlDays(buyerId, offsetHours = 9) {
     }
     days.set(key, bag);
   }
+  return days;
+}
+
+function publishPnlDays(days) {
   return [...days.values()]
     .sort((a, b) => a.day.localeCompare(b.day))
     .map((day) => ({
@@ -711,12 +715,39 @@ export function buyerPnlDays(buyerId, offsetHours = 9) {
       buyWei: day.buyWei.toString(),
       sellWei: day.sellWei.toString(),
       pnlWei: (day.sellWei - day.buyWei).toString(),
-      buyUsd: roundUsd(day.buyUsd),
-      sellUsd: roundUsd(day.sellUsd),
-      pnlUsd: roundUsd(day.sellUsd - day.buyUsd),
+      buyUsd: day.buyUsd,
+      sellUsd: day.sellUsd,
+      pnlUsd: day.sellUsd - day.buyUsd,
       buys: day.buys,
       sells: day.sells,
     }));
+}
+
+export function buyerPnlDays(buyerId, offsetHours = 9) {
+  const rows = db.prepare("SELECT timestamp, side, amount, amount_wei, amount_usd FROM buyer_trades WHERE buyer_id = ?").all(buyerId);
+  return publishPnlDays(foldPnlRows(rows, offsetHours)).map((day) => ({
+    ...day,
+    buyUsd: roundUsd(day.buyUsd),
+    sellUsd: roundUsd(day.sellUsd),
+    pnlUsd: roundUsd(day.pnlUsd),
+  }));
+}
+
+export function buyerPnlSlice(buyerId, after = 0, limit = 400, offsetHours = 9) {
+  const total = Number(db.prepare("SELECT COUNT(*) AS n FROM buyer_trades WHERE buyer_id = ?").get(buyerId).n);
+  const size = Math.max(1, Math.min(1000, Number(limit) || 400));
+  const cursor = Number(after) || 0;
+  const rows = db.prepare(
+    "SELECT id, timestamp, side, amount, amount_wei, amount_usd FROM buyer_trades WHERE buyer_id = ? AND id > ? ORDER BY id LIMIT ?",
+  ).all(buyerId, cursor, size);
+  const next = rows.length ? Number(rows[rows.length - 1].id) : cursor;
+  return {
+    total,
+    count: rows.length,
+    next,
+    done: rows.length < size,
+    days: publishPnlDays(foldPnlRows(rows, offsetHours)),
+  };
 }
 
 export function listBuyerTradesInRange({ buyerId = 0, from = 0, to = 0, limit = 20000 } = {}) {

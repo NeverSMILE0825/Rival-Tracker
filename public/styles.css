@@ -571,6 +571,7 @@ tr.clickable:hover td { background: rgba(255,255,255,0.03); }
 .pnl-nav b { min-width: 148px; text-align: center; font-size: 14px; }
 .pnl-nav .btn { min-width: 36px; padding: 6px 10px; }
 .pnl-sub, .pnl-note, .pnl-streak { margin: 8px 2px 0; }
+.pnl-modal .fetch-panel { min-height: 148px; }
 .pnl-summary { margin: 16px 0 12px; }
 .pnl-total { font-size: 28px; font-weight: 800; letter-spacing: -0.04em; color: var(--muted); }
 .pnl-total.up, .pnl-split .up, .pnl-day.up { color: #e6c36a; }
