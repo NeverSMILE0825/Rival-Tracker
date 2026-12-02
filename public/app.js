@@ -522,6 +522,7 @@ function paintView() {
     (state.data.trendChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
     (state.data.incomeChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
     (state.data.reportChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
+    (state.data.solChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
   ].join("|");
   const y = window.scrollY;
   const previous = view.dataset.key;
@@ -2114,6 +2115,10 @@ function reportAudience() {
   return chatAudience(state.data.reportChats, "Nobody else has pressed Start on the report bot yet.");
 }
 
+function solAudience() {
+  return chatAudience(state.data.solChats, "Nobody else has pressed Start on SOL Rival Tracker yet.");
+}
+
 function buyerAudience() {
   const chats = state.data.buyerChats || [];
   if (!chats.length) return "Nobody else has pressed Start on Buyer Tracker yet.";
@@ -2209,6 +2214,14 @@ function viewSettings() {
         <p class="keys-note">${settings.activityBotTokenSet ? "Activity bot token saved. Paste a new one only if you want to replace it." : "No activity bot token saved yet. Those updates wait until you add one."}</p>
         <input name="activityBotToken" type="password" autocomplete="off" spellcheck="false" placeholder="Activity bot token from @BotFather" />
         <input name="activityChatId" autocomplete="off" spellcheck="false" placeholder="Activity chat id" value="${esc(fieldValue("activityChatId"))}" />
+      </div>
+      <div class="field wide">
+        <label>SOL Rival Tracker</label>
+        <p class="keys-note">@SOLRivalTrackerBot sends Solana launches, Dexscreener, Dextools, GMGN, pool rugs, and the real PnL after a rug. Press Start in that bot, or paste its chat id.</p>
+        <p class="keys-note">${solAudience()}</p>
+        <p class="keys-note">${settings.solBotTokenSet ? "SOL Rival Tracker token saved. Paste a new one only if you want to replace it." : "No SOL Rival Tracker token saved yet. Solana alerts wait until you add one."}</p>
+        <input name="solBotToken" type="password" autocomplete="off" spellcheck="false" placeholder="@SOLRivalTrackerBot token from @BotFather" />
+        <input name="solChatId" autocomplete="off" spellcheck="false" placeholder="SOL Rival Tracker chat id" value="${esc(fieldValue("solChatId"))}" />
       </div>
       <div class="field wide">
         <label>Income bot</label>

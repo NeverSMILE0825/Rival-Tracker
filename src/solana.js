@@ -57,6 +57,8 @@ let rpcCursor = 0;
 let paidCursor = 0;
 let balanceCursor = 0;
 let rugCursor = 0;
+let lastDextools = 0;
+let lastGmgn = 0;
 
 function seedRivals() {
   for (const rival of SEEDS) ensureSolRival(rival);
@@ -332,8 +334,9 @@ async function publishLaunch(address, rival) {
   if (!token || token.launch_alerted) return;
   const launchedAt = Number(token.created_at) || 0;
   const settings = getSettings();
-  const since = Number(settings.telegramSince) || 0;
-  if (!launchedAt || nowSec() - launchedAt > 15 * 60 || settings.telegramAlerts !== "1" || !since || launchedAt + 120 < since) {
+  const since = Number(settings.solSince) || 0;
+  if (!String(settings.solBotToken || "").trim() || !since) return;
+  if (!launchedAt || nowSec() - launchedAt > 15 * 60 || settings.telegramAlerts !== "1" || launchedAt + 120 < since) {
     markSolLaunchAlerted(address);
     return;
   }
@@ -521,6 +524,76 @@ async function syncOrders(address, baseline) {
     }
   }
   if (fresh) await deliverPaid();
+}
+
+async function syncDextools(baseline) {
+  let response;
+  try {
+    response = await fetch(
+      "https://www.dextools.io/api/core/token/listings/social-network-updates/list?limit=50&chain=solana&page=0",
+      {
+        headers: { accept: "application/json", referer: "https://www.dextools.io/app/en/solana/pairs" },
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+  } catch (error) {
+    console.error("solana dextools", error.message);
+    return;
+  }
+  if (!response.ok) return;
+  const payload = await response.json().catch(() => ({}));
+  const rows = payload.data?.result || payload.data || [];
+  const known = new Set(listSolTokenMints());
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const address = String(row.id || row.address || "").trim();
+    if (!known.has(address)) continue;
+    const paidAt = unixTime(Date.parse(row.updatedAt || row.updated_at || ""));
+    if (!paidAt) continue;
+    saveSolPaid({
+      fingerprint: `dextools|info|${address}|${paidAt}`,
+      tokenAddress: address,
+      source: "dextools",
+      kind: "info",
+      amount: null,
+      paidAt,
+      detail: "Token info update",
+      baseline,
+    });
+  }
+}
+
+async function syncGmgnActivity(baseline) {
+  const mints = listRecentSolMints(nowSec() - 6 * 3600).slice(0, 12);
+  if (!mints.length) return;
+  const rows = await gmgnEvaluate(`(async () => {
+    const response = await fetch("/mrwapi/v1/multi_token_info", {
+      method: "POST",
+      credentials: "include",
+      headers: { accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify({ chain: "sol", addresses: ${JSON.stringify(mints)} })
+    });
+    if (!response.ok) return [];
+    const json = await response.json();
+    return (Array.isArray(json.data) ? json.data : []).map((row) => ({
+      address: String(row.address || ""),
+      launchpad: String(row.launchpad || row.launchpad_platform || ""),
+      migrated: Number(row.migrated_timestamp || row.migrated_at || 0) || 0
+    }));
+  })()`).catch(() => []);
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const migrated = unixTime(row.migrated);
+    if (!row.address || !migrated) continue;
+    saveSolPaid({
+      fingerprint: `gmgn|migrated|${row.address}|${migrated}`,
+      tokenAddress: row.address,
+      source: "gmgn",
+      kind: "migrated",
+      amount: null,
+      paidAt: migrated,
+      detail: row.launchpad ? `Migrated · ${row.launchpad}` : "Migrated",
+      baseline,
+    });
+  }
 }
 
 async function deliverPaid() {
@@ -713,6 +786,15 @@ async function runSolWatch() {
           const address = recent[paidCursor % recent.length];
           paidCursor += 1;
           await syncOrders(address, baseline);
+        }
+        const now = Date.now();
+        if (now - lastDextools > 60000) {
+          lastDextools = now;
+          await syncDextools(baseline);
+        }
+        if (now - lastGmgn > 20000) {
+          lastGmgn = now;
+          await syncGmgnActivity(baseline);
         }
         await deliverPaid();
       } catch (error) {

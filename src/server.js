@@ -44,7 +44,7 @@ import { sendTrendSamples } from "./narrative.js";
 import { startTrendWatch, trendBoard } from "./trends.js";
 import { incomeLines } from "./income.js";
 import { startReportWatch } from "./report.js";
-import { sendBuyerTest, sendTelegram, startActivityInbox, startBannerWatch, startBuyerInbox, startIncomeInbox, startReportInbox, startTelegramInbox, startTrendInbox } from "./telegram.js";
+import { sendBuyerTest, sendTelegram, startActivityInbox, startBannerWatch, startBuyerInbox, startIncomeInbox, startReportInbox, startSolanaInbox, startTelegramInbox, startTrendInbox } from "./telegram.js";
 import { realBuyerProgress, realBuyerTrades } from "./realbuyers.js";
 import { ethToWei, normalizeAddress, nowSec, parseApiKeys, zonedUnix } from "./util.js";
 
@@ -545,6 +545,22 @@ app.put("/api/settings", (req, res) => {
     }
     next.buyerBotToken = token;
   }
+  if (body.solChatId != null) {
+    const chat = String(body.solChatId).trim();
+    if (chat && !/^-?\d{1,20}$/.test(chat)) {
+      return res.status(400).json({ error: "SOL Rival Tracker chat id must be the number from your Telegram chat." });
+    }
+    next.solChatId = chat;
+  }
+  if (body.clearSolToken) next.solBotToken = "";
+  else if (typeof body.solBotToken === "string" && body.solBotToken.trim()) {
+    const token = body.solBotToken.trim();
+    if (!/^\d{6,}:[A-Za-z0-9_-]{20,}$/.test(token)) {
+      return res.status(400).json({ error: "That does not look like a SOL Rival Tracker token from @BotFather." });
+    }
+    next.solBotToken = token;
+    if (!getSettings().solSince) next.solSince = String(nowSec());
+  }
   if (body.buyerAlerts != null) next.buyerAlerts = body.buyerAlerts ? "1" : "0";
   if (body.trendAlerts != null) next.trendAlerts = body.trendAlerts ? "1" : "0";
   if (body.trendWindowMin != null || body.trendRising != null || body.trendTrending != null || body.trendExploding != null || body.trendMarket != null) {
@@ -594,6 +610,7 @@ app.put("/api/settings", (req, res) => {
   saved.incomeBotToken = "";
   saved.reportBotToken = "";
   saved.buyerBotToken = "";
+  saved.solBotToken = "";
   saved.etherscanApiKey = "";
   res.json(saved);
 });
@@ -736,6 +753,7 @@ app.listen(port, "127.0.0.1", () => {
   startTrendInbox();
   startIncomeInbox();
   startReportInbox();
+  startSolanaInbox();
   startBannerWatch();
   startBuyerInbox();
   warmScanRange().catch((error) => console.error("scan range", error.message));

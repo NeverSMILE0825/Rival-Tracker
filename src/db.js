@@ -231,6 +231,10 @@ const DEFAULTS = {
   buyerAlerts: "0",
   buyerUpdateOffset: "0",
   trendAlerts: "1",
+  solBotToken: "",
+  solChatId: "",
+  solUpdateOffset: "0",
+  solSince: "",
   trendWindowMin: "60",
   trendRising: "3",
   trendTrending: "5",
@@ -336,6 +340,22 @@ export function listActivityChats() {
 
 export function removeActivityChat(chatId) {
   db.prepare("DELETE FROM activity_chats WHERE chat_id = ?").run(String(chatId));
+}
+
+export function saveSolChat({ chatId, name, username }) {
+  db.prepare(
+    `INSERT INTO sol_chats(chat_id, name, username, started_at)
+     VALUES(?, ?, ?, ?)
+     ON CONFLICT(chat_id) DO UPDATE SET name = excluded.name, username = excluded.username`,
+  ).run(String(chatId), String(name || ""), String(username || ""), nowSec());
+}
+
+export function listSolChats() {
+  return db.prepare("SELECT chat_id, name, username, started_at FROM sol_chats ORDER BY started_at").all();
+}
+
+export function removeSolChat(chatId) {
+  db.prepare("DELETE FROM sol_chats WHERE chat_id = ?").run(String(chatId));
 }
 
 export function saveTrendChat({ chatId, name, username }) {
@@ -1019,6 +1039,13 @@ db.exec(`
   );
 
   CREATE TABLE IF NOT EXISTS activity_chats (
+    chat_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    username TEXT NOT NULL DEFAULT '',
+    started_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS sol_chats (
     chat_id TEXT PRIMARY KEY,
     name TEXT NOT NULL DEFAULT '',
     username TEXT NOT NULL DEFAULT '',
@@ -2883,6 +2910,9 @@ export function snapshot() {
       buyerBotToken: "",
       buyerBotTokenSet: Boolean(settings.buyerBotToken),
       buyerUpdateOffset: undefined,
+      solBotToken: "",
+      solBotTokenSet: Boolean(settings.solBotToken),
+      solUpdateOffset: undefined,
       liveSeenBlock: undefined,
     },
     telegramChats: listTelegramChats().map((chat) => ({
@@ -2906,6 +2936,10 @@ export function snapshot() {
       username: chat.username,
     })),
     buyerChats: listBuyerChats().map((chat) => ({
+      name: chat.name || chat.username || "Teammate",
+      username: chat.username,
+    })),
+    solChats: listSolChats().map((chat) => ({
       name: chat.name || chat.username || "Teammate",
       username: chat.username,
     })),

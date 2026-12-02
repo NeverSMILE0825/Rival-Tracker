@@ -10,6 +10,7 @@ import {
   listActivityChats,
   listIncomeChats,
   listReportChats,
+  listSolChats,
   listTelegramChats,
   listTrendChats,
   markAlertBanner,
@@ -18,6 +19,7 @@ import {
   removeBuyerChat,
   removeIncomeChat,
   removeReportChat,
+  removeSolChat,
   removeTelegramChat,
   removeTrendChat,
   saveActivityChat,
@@ -26,6 +28,7 @@ import {
   saveIncomeChat,
   saveReportChat,
   saveSettings,
+  saveSolChat,
   saveTelegramChat,
   saveTrendChat,
 } from "./db.js";
@@ -178,6 +181,7 @@ function solLinks(mint) {
   const address = String(mint || "").trim();
   return {
     dexscreener: `https://dexscreener.com/solana/${address}`,
+    dextools: `https://www.dextools.io/app/en/solana/token/${address}`,
     gmgn: `https://gmgn.ai/sol/token/${address}`,
     solscan: `https://solscan.io/token/${address}`,
   };
@@ -217,7 +221,8 @@ function solPnl(launchLamports, rugLamports) {
 export async function notifySolLaunch(token) {
   const settings = getSettings();
   if (settings.telegramAlerts !== "1") return false;
-  const since = Number(settings.telegramSince) || 0;
+  if (!String(settings.solBotToken || "").trim()) return false;
+  const since = Number(settings.solSince) || 0;
   const launchedAt = Number(token.created_at) || 0;
   if (!since || launchedAt + CLOCK_SKEW_SEC < since) return false;
   const detectedAt = Number(token.detected_at) || nowSec();
@@ -247,6 +252,7 @@ export async function notifySolLaunch(token) {
   await sendTelegram(text, {
     photo: token.image_url || "",
     buttons: linkButtons(links),
+    bot: "solana",
   });
   return true;
 }
@@ -254,7 +260,8 @@ export async function notifySolLaunch(token) {
 export async function notifySolRug(token) {
   const settings = getSettings();
   if (settings.telegramAlerts !== "1") return false;
-  const since = Number(settings.telegramSince) || 0;
+  if (!String(settings.solBotToken || "").trim()) return false;
+  const since = Number(settings.solSince) || 0;
   const ruggedAt = Number(token.rug_at) || 0;
   if (!since || ruggedAt + CLOCK_SKEW_SEC < since) return false;
   const detectedAt = Number(token.detected_at) || nowSec();
@@ -285,6 +292,7 @@ export async function notifySolRug(token) {
   await sendTelegram(text, {
     photo: token.image_url || "",
     buttons: linkButtons(links),
+    bot: "solana",
   });
   return true;
 }
@@ -292,12 +300,14 @@ export async function notifySolRug(token) {
 export async function notifySolPaid(payment) {
   const settings = getSettings();
   if (settings.telegramAlerts !== "1") return false;
-  if (!String(settings.activityBotToken || "").trim()) return false;
+  if (!String(settings.solBotToken || "").trim()) return false;
+  const since = Number(settings.solSince) || 0;
+  const when = Number(payment.paid_at) || Number(payment.created_at) || 0;
+  if (!since || when + CLOCK_SKEW_SEC < since) return false;
   const links = solLinks(payment.token_address);
   if (payment.website) links.website = payment.website;
   if (payment.twitter) links.twitter = payment.twitter;
   const kind = paidKind(payment);
-  const when = Number(payment.paid_at) || Number(payment.created_at) || 0;
   const detectedAt = nowSec();
   const text = caption({
     emoji: kind.emoji,
@@ -322,7 +332,7 @@ export async function notifySolPaid(payment) {
   await sendTelegram(text, {
     photo: payment.image_url || "",
     buttons: linkButtons(links),
-    bot: "activity",
+    bot: "solana",
   });
   return true;
 }
@@ -527,6 +537,13 @@ const TELEGRAM_BOTS = {
     list: listReportChats,
     remove: removeReportChat,
     label: "report bot",
+  },
+  solana: {
+    tokenKey: "solBotToken",
+    chatKey: "solChatId",
+    list: listSolChats,
+    remove: removeSolChat,
+    label: "SOL Rival Tracker",
   },
 };
 
@@ -963,6 +980,31 @@ export function startTrendInbox() {
   loop();
 }
 
+let solanaInboxStarted = false;
+
+export function startSolanaInbox() {
+  if (solanaInboxStarted) return;
+  solanaInboxStarted = true;
+  console.log("SOL Rival Tracker is watching for Start");
+  const loop = async () => {
+    while (true) {
+      try {
+        await readBotStarts({
+          tokenKey: "solBotToken",
+          offsetKey: "solUpdateOffset",
+          save: saveSolChat,
+          welcome: "You're on SOL Rival Tracker. New Solana launches, Dexscreener, Dextools, GMGN, rugs, and the real PnL after a rug will show up in this chat.",
+          log: "SOL Rival Tracker subscriber added",
+        });
+      } catch (error) {
+        console.error("solana inbox", error.message);
+        await sleep(5000);
+      }
+    }
+  };
+  loop();
+}
+
 async function readBotStarts({ tokenKey, offsetKey, save, welcome, log }) {
   const settings = getSettings();
   const token = String(settings[tokenKey] || "").trim();
@@ -1189,6 +1231,7 @@ function rivalLabel(deployer) {
 }
 
 function paidKind(payment) {
+  if (payment.source === "gmgn") return { emoji: "🟡", title: "GMGN" };
   if (payment.source === "dextools" && payment.kind === "nitro") return { emoji: "⚡", title: "NITRO" };
   if (payment.source === "dextools") return { emoji: "🟣", title: "DEXTOOLS" };
   if (payment.kind === "boost") return { emoji: "🟢", title: "BOOST" };
