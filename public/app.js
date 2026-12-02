@@ -1184,6 +1184,7 @@ function dataTable(columns, rows, render, emptyTitle, emptyBody, total = null) {
 }
 
 function headerCell(column) {
+  if (column.plain) return `<th>${esc(column.label || "")}</th>`;
   if (!column.key) return "<th></th>";
   const sort = state.sort[state.route];
   const active = sort && sort.key === column.key;
@@ -1369,6 +1370,7 @@ function viewBuyers() {
         { label: "Token", key: "token", type: "text" },
         { label: "Buyer", key: "buyer", type: "text" },
         { label: "Transaction", key: "tx", type: "text" },
+        { label: "Dextools", plain: true },
       ],
       listedBuyerRows(),
       buyerTradeRow,
@@ -1390,6 +1392,17 @@ function listedBuyerLoading() {
   return currentList().loading;
 }
 
+function dextoolsTradeLink(trade) {
+  const href = dextoolsHref({
+    address: trade.token_address,
+    pair_address: trade.pair_address,
+    dextools_url: trade.dextools_url,
+  });
+  if (!href) return "—";
+  const side = trade.side === "sell" ? "sell" : "buy";
+  return `<a class="link-pill" href="${esc(href)}" target="_blank" rel="noreferrer" title="Open this ${side} on Dextools">Dextools</a>`;
+}
+
 function buyerTradeRow(trade) {
   const token = trade.token_symbol || trade.token_name || shortAddr(trade.token_address);
   const name = trade.token_name && trade.token_symbol ? ` <span class="muted">(${esc(trade.token_name)})</span>` : "";
@@ -1401,6 +1414,7 @@ function buyerTradeRow(trade) {
     <td><b>${esc(token)}</b>${name}</td>
     <td>${esc(trade.buyer_label || shortAddr(trade.buyer_address))}</td>
     <td class="links"><a class="link-pill" href="https://etherscan.io/tx/${esc(trade.tx_hash)}" target="_blank" rel="noreferrer">Etherscan</a></td>
+    <td class="links">${dextoolsTradeLink(trade)}</td>
   </tr>`;
 }
 
