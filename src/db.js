@@ -1204,6 +1204,10 @@ for (const column of [
   "rug_at INTEGER",
   "rug_alerted INTEGER NOT NULL DEFAULT 0",
   "peak_liquidity_usd REAL NOT NULL DEFAULT 0",
+  "thin_at INTEGER",
+  "thin_alerted INTEGER NOT NULL DEFAULT 0",
+  "cap_rug_at INTEGER",
+  "cap_rug_alerted INTEGER NOT NULL DEFAULT 0",
 ]) {
   try {
     db.exec(`ALTER TABLE sol_tokens ADD COLUMN ${column}`);
@@ -2568,19 +2572,42 @@ export function saveSolToken(fields) {
   return { inserted: false, token: db.prepare("SELECT * FROM sol_tokens WHERE address = ?").get(address) };
 }
 
+const SOL_LIVE_CAP = 20000;
+const SOL_THIN_CAP = 3000;
+
+export function solCapStatus(marketCap) {
+  const cap = Number(marketCap);
+  if (!Number.isFinite(cap) || cap < 0 || cap > 1e12) return "";
+  if (cap >= SOL_LIVE_CAP) return "live";
+  if (cap >= SOL_THIN_CAP) return "thin";
+  return "rugged";
+}
+
+export function applySolCapBands() {
+  db.prepare(
+    `UPDATE sol_tokens
+     SET status = CASE
+       WHEN market_cap >= ${SOL_LIVE_CAP} THEN 'live'
+       WHEN market_cap >= ${SOL_THIN_CAP} THEN 'thin'
+       WHEN market_cap IS NOT NULL AND market_cap >= 0 THEN 'rugged'
+       ELSE status
+     END`,
+  ).run();
+}
+
 export function updateSolMarket(address, fields) {
-  const current = db.prepare("SELECT status, peak_liquidity_usd FROM sol_tokens WHERE address = ?").get(address);
-  if (!current) return { becameRugged: false };
+  const current = db.prepare("SELECT status, peak_liquidity_usd, market_cap FROM sol_tokens WHERE address = ?").get(address);
+  if (!current) return { becameThin: false, becameRugged: false };
   const liquidity = Number(fields.liquidityUsd);
-  const floor = Number(fields.floor) > 0 ? Number(fields.floor) : 1500;
   const seenLiquidity = Number.isFinite(liquidity) ? liquidity : 0;
   const peak = Math.max(Number(current.peak_liquidity_usd) || 0, seenLiquidity);
-  let status = "unlisted";
-  if (Number.isFinite(liquidity) && liquidity >= floor) status = "live";
-  else if (peak >= floor && (!Number.isFinite(liquidity) || liquidity < floor * 0.25)) status = "rugged";
-  else if (Number.isFinite(liquidity) && liquidity > 0) status = "thin";
-  else if (fields.pairAddress) status = "thin";
-  const becameRugged = status === "rugged" && current.status !== "rugged";
+  const nextCap = Number(fields.marketCap);
+  const capOk = Number.isFinite(nextCap) && nextCap >= 0 && nextCap <= 1e12;
+  const status = capOk ? solCapStatus(nextCap) : current.status || "unlisted";
+  const previousCap = Number(current.market_cap);
+  const hadCap = Number.isFinite(previousCap) && previousCap > 0;
+  const becameThin = capOk && hadCap && previousCap >= SOL_LIVE_CAP && nextCap < SOL_LIVE_CAP && nextCap >= SOL_THIN_CAP;
+  const becameRugged = capOk && hadCap && previousCap >= SOL_THIN_CAP && nextCap < SOL_THIN_CAP;
   db.prepare(
     `UPDATE sol_tokens
      SET name = CASE WHEN ? != '' THEN ? ELSE name END,
@@ -2609,7 +2636,7 @@ export function updateSolMarket(address, fields) {
     fields.pairAddress || "",
     Number.isFinite(Number(fields.priceUsd)) ? Number(fields.priceUsd) : null,
     Number.isFinite(liquidity) ? liquidity : null,
-    Number(fields.marketCap) > 0 && Number(fields.marketCap) <= 1e12 ? Number(fields.marketCap) : null,
+    capOk ? nextCap : Number.isFinite(previousCap) ? previousCap : null,
     Number.isFinite(Number(fields.volume24h)) ? Number(fields.volume24h) : null,
     Number.isFinite(Number(fields.priceChange24h)) ? Number(fields.priceChange24h) : null,
     Number.isFinite(Number(fields.txns24h)) ? Number(fields.txns24h) : null,
@@ -2624,7 +2651,32 @@ export function updateSolMarket(address, fields) {
     nowSec(),
     address,
   );
-  return { becameRugged };
+  const at = nowSec();
+  if (becameThin) db.prepare("UPDATE sol_tokens SET thin_at = ?, thin_alerted = 0 WHERE address = ?").run(at, address);
+  if (becameRugged) db.prepare("UPDATE sol_tokens SET cap_rug_at = ?, cap_rug_alerted = 0 WHERE address = ?").run(at, address);
+  return { becameThin, becameRugged };
+}
+
+export function listSolBandAlerts() {
+  return db
+    .prepare(
+      `SELECT t.address, t.symbol, t.name, t.market_cap, t.liquidity_usd, t.price_change_24h, t.image_url,
+              t.website, t.twitter, t.launch_lamports, t.created_at, t.thin_at, t.thin_alerted,
+              t.cap_rug_at, t.cap_rug_alerted, r.label AS rival
+       FROM sol_tokens t
+       JOIN sol_rivals r ON r.id = t.rival_id
+       WHERE (t.thin_alerted = 0 AND t.thin_at IS NOT NULL)
+          OR (t.cap_rug_alerted = 0 AND t.cap_rug_at IS NOT NULL)`,
+    )
+    .all();
+}
+
+export function markSolThinAlerted(address) {
+  db.prepare("UPDATE sol_tokens SET thin_alerted = 1 WHERE address = ?").run(address);
+}
+
+export function markSolCapRugAlerted(address) {
+  db.prepare("UPDATE sol_tokens SET cap_rug_alerted = 1 WHERE address = ?").run(address);
 }
 
 export function saveSolLaunchBalance(address, lamports, tx) {

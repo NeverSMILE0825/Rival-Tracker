@@ -1,8 +1,10 @@
 import { parentPort, Worker } from "node:worker_threads";
 import {
+  applySolCapBands,
   ensureSolRival,
   getSettings,
   listRecentSolMints,
+  listSolBandAlerts,
   listSolBalanceTargets,
   listSolRivals,
   listSolTokenMints,
@@ -11,8 +13,10 @@ import {
   markSolBackfill,
   markSolLaunchAlerted,
   markSolPaidAlerted,
+  markSolCapRugAlerted,
   markSolRugAlerted,
   markSolSeen,
+  markSolThinAlerted,
   saveSolLaunchBalance,
   saveSolPaid,
   resetSolRugBalances,
@@ -23,7 +27,7 @@ import {
   solSnapshot,
   updateSolMarket,
 } from "./db.js";
-import { notifySolLaunch, notifySolPaid, notifySolRug } from "./telegram.js";
+import { notifySolLaunch, notifySolPaid, notifySolRug, notifySolStatus } from "./telegram.js";
 import { nowSec, sleep } from "./util.js";
 
 const RPCS = ["https://solana-rpc.publicnode.com", "https://api.mainnet-beta.solana.com"];
@@ -305,7 +309,7 @@ async function fillMarket(address) {
   const twitter = (info.socials || []).find((item) => /twitter|x\.com/i.test(`${item.type || ""} ${item.url || ""}`))?.url || "";
   const website = (info.websites || [])[0]?.url || "";
   const txns = pair.txns?.h24 || {};
-  const floor = Number(getSettings().rugLiquidityUsd) || 1500;
+  const marketCap = Number(pair.marketCap) > 0 ? Number(pair.marketCap) : Number(pair.fdv);
   updateSolMarket(address, {
     name: pair.baseToken?.name || "",
     symbol: pair.baseToken?.symbol || "",
@@ -313,14 +317,13 @@ async function fillMarket(address) {
     pairAddress: pair.pairAddress || "",
     priceUsd: pair.priceUsd,
     liquidityUsd: pair.liquidity?.usd,
-    marketCap: pair.marketCap,
+    marketCap,
     volume24h: pair.volume?.h24,
     priceChange24h: pair.priceChange?.h24,
     txns24h: (Number(txns.buys) || 0) + (Number(txns.sells) || 0),
     imageUrl: info.header || info.imageUrl || "",
     website,
     twitter,
-    floor,
   });
 }
 
@@ -721,9 +724,33 @@ async function deliverRugs() {
   }
 }
 
+async function deliverSolBands() {
+  const settings = getSettings();
+  const since = Number(settings.solSince) || 0;
+  for (const row of listSolBandAlerts()) {
+    if (!Number(row.thin_alerted) && row.thin_at) await sendSolBand(row, "thin", Number(row.thin_at), since, settings);
+    if (!Number(row.cap_rug_alerted) && row.cap_rug_at) await sendSolBand(row, "rugged", Number(row.cap_rug_at), since, settings);
+  }
+}
+
+async function sendSolBand(row, band, at, since, settings) {
+  const mark = band === "thin" ? markSolThinAlerted : markSolCapRugAlerted;
+  if (settings.telegramAlerts !== "1" || !since || at + 120 < since || nowSec() - at > 15 * 60) {
+    mark(row.address);
+    return;
+  }
+  try {
+    const sent = await notifySolStatus({ ...row, detected_at: nowSec() }, band);
+    if (sent) mark(row.address);
+  } catch (error) {
+    console.error("solana status", error.message);
+  }
+}
+
 async function runSolWatch() {
   seedRivals();
   resetSolRugBalances();
+  applySolCapBands();
   const baseline = solPaidBaseline();
   console.log("Solana rivals are watched on their own, apart from Ethereum scans");
   const historyLoop = async () => {
@@ -807,7 +834,10 @@ async function runSolWatch() {
     while (true) {
       try {
         const mints = listRecentSolMints(nowSec() - 6 * 3600).slice(0, 20);
-        for (const mint of mints) await fillMarket(mint);
+        for (const mint of mints) {
+          await fillMarket(mint);
+          await deliverSolBands();
+        }
         await fillMissingLaunch();
         await fillMissingRug();
         await deliverRugs();

@@ -894,6 +894,7 @@ function viewSolTokens() {
       <select class="search" data-act="sol-rival" style="width:180px">${solRivalOptions()}</select>
       <input class="search" data-act="query" placeholder="Search name, symbol, address" value="${esc(state.query)}" />
       <label class="check"><input type="checkbox" data-act="paid-only" ${state.paidOnly ? "checked" : ""}/> Paid tokens</label>
+      <span class="muted">Live $20K+ · Thin $3K–$20K · Rugged under $3K</span>
     </div>
     ${dataTable(
       [
@@ -913,7 +914,7 @@ function viewSolTokens() {
       displaySolRows(),
       solTokenRow,
       "No Solana tokens yet",
-      "Launches from Solana rivals land here, with Dexscreener info updates and boosts.",
+      "Launches from Solana rivals land here. Live is a $20K market cap and above, thin is $3K up to $20K, and under $3K is rugged.",
     )}`;
 }
 

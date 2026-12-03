@@ -299,6 +299,46 @@ export async function notifySolRug(token) {
   return true;
 }
 
+export async function notifySolStatus(token, band) {
+  const settings = getSettings();
+  if (settings.telegramAlerts !== "1") return false;
+  if (!String(settings.solBotToken || "").trim()) return false;
+  if (!destinationChats(settings, TELEGRAM_BOTS.solana).length) return false;
+  const since = Number(settings.solSince) || 0;
+  const at = Number(band === "thin" ? token.thin_at : token.cap_rug_at) || 0;
+  if (!since || !at || at + CLOCK_SKEW_SEC < since) return false;
+  const detectedAt = Number(token.detected_at) || nowSec();
+  if (detectedAt - at > 15 * 60) return false;
+  const links = solLinks(token.address);
+  if (token.website) links.website = token.website;
+  if (token.twitter) links.twitter = token.twitter;
+  const text = caption({
+    emoji: band === "thin" ? "🟡" : "🔻",
+    title: band === "thin" ? "THIN" : "RUGGED",
+    detail: band === "thin" ? "Market cap under $20K" : "Market cap under $3K",
+    note: "Solana",
+    symbol: token.symbol,
+    name: token.name,
+    market: {
+      marketCap: token.market_cap,
+      liquidityUsd: token.liquidity_usd,
+      priceChange24h: token.price_change_24h,
+    },
+    age: ageLabel(at),
+    eventAt: at,
+    detectedAt,
+    rival: token.rival,
+    address: token.address,
+    links,
+  });
+  await sendTelegram(text, {
+    photo: token.image_url || "",
+    buttons: linkButtons(links),
+    bot: "solana",
+  });
+  return true;
+}
+
 export async function notifySolPaid(payment) {
   const settings = getSettings();
   if (settings.telegramAlerts !== "1") return false;
