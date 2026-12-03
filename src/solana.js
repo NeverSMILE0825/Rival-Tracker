@@ -599,7 +599,7 @@ async function syncGmgnActivity(baseline) {
 async function deliverPaid() {
   for (const row of listUnalertedSolPaid()) {
     const paidAt = Number(row.paid_at) || 0;
-    if (paidAt && nowSec() - paidAt > 180) {
+    if (paidAt && nowSec() - paidAt > 15 * 60) {
       markSolPaidAlerted(row.fingerprint);
       continue;
     }

@@ -222,6 +222,7 @@ export async function notifySolLaunch(token) {
   const settings = getSettings();
   if (settings.telegramAlerts !== "1") return false;
   if (!String(settings.solBotToken || "").trim()) return false;
+  if (!destinationChats(settings, TELEGRAM_BOTS.solana).length) return false;
   const since = Number(settings.solSince) || 0;
   const launchedAt = Number(token.created_at) || 0;
   if (!since || launchedAt + CLOCK_SKEW_SEC < since) return false;
@@ -261,6 +262,7 @@ export async function notifySolRug(token) {
   const settings = getSettings();
   if (settings.telegramAlerts !== "1") return false;
   if (!String(settings.solBotToken || "").trim()) return false;
+  if (!destinationChats(settings, TELEGRAM_BOTS.solana).length) return false;
   const since = Number(settings.solSince) || 0;
   const ruggedAt = Number(token.rug_at) || 0;
   if (!since || ruggedAt + CLOCK_SKEW_SEC < since) return false;
@@ -301,6 +303,7 @@ export async function notifySolPaid(payment) {
   const settings = getSettings();
   if (settings.telegramAlerts !== "1") return false;
   if (!String(settings.solBotToken || "").trim()) return false;
+  if (!destinationChats(settings, TELEGRAM_BOTS.solana).length) return false;
   const since = Number(settings.solSince) || 0;
   const when = Number(payment.paid_at) || Number(payment.created_at) || 0;
   if (!since || when + CLOCK_SKEW_SEC < since) return false;
