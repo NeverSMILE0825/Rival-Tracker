@@ -471,6 +471,23 @@ td.num.down { color: var(--red); }
 .rival-board .scan-note { display: none; }
 .rival-board .mini-actions { flex-wrap: nowrap; justify-content: flex-end; }
 .rival-board .mini-actions .btn { padding: 6px 8px; }
+.sol-board .sol-rival-open,
+.sol-board .board-num,
+.sol-board .sol-latest { border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; text-align: left; }
+.sol-board .sol-rival-open { display: flex; align-items: center; gap: 10px; width: auto; min-width: 0; flex: 1; padding: 0; }
+.sol-board .sol-rival-open > span { min-width: 0; display: flex; flex-direction: column; }
+.sol-board .rival-id { width: 100%; }
+.sol-board .board-num { display: block; width: 100%; padding: 0; text-align: right; font-variant-numeric: tabular-nums; font-weight: 750; }
+.sol-board .sol-watch,
+.sol-board .sol-latest { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; max-width: 100%; }
+.sol-board .sol-latest { width: 100%; }
+.sol-board .sol-watch span:not(.pill),
+.sol-board .sol-latest span { color: var(--muted); font-size: 11px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.sol-board .sol-latest b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.sol-board .sol-latest .pill { font-style: normal; margin-right: 4px; }
+.sol-board .board-num:hover,
+.sol-board .sol-latest:hover b,
+.sol-board .sol-rival-open:hover .name { color: var(--lime); }
 .rival {
   display: grid; grid-template-columns: 14px minmax(180px, 1.5fr) repeat(3, minmax(72px, 0.45fr)) auto;
   gap: 10px 14px; align-items: center; padding: 14px 16px;

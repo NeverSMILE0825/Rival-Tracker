@@ -852,31 +852,117 @@ function viewSolRivals() {
     <div class="toolbar">
       <div class="chips">${chainChips("rivalChain")}</div>
       ${iconAction({ kind: "add", label: "Add rival", act: "add-sol" })}
+      <span class="muted">Live $20K+ · Thin $3K–$20K · Rugged under $3K</span>
     </div>
-    <div class="rivals">
-      ${rivals.length ? rivals.map(solRivalCard).join("") : `<div class="empty"><h3>No Solana rivals yet</h3><p>Add a dev wallet. New launches and Dexscreener payments show up here.</p></div>`}
+    <div class="table-panel rival-board sol-board">
+      <div class="table-scroll">
+        <table>
+          <colgroup>
+            <col style="width:16%" /><col style="width:11%" /><col style="width:6%" /><col style="width:6%" />
+            <col style="width:7%" /><col style="width:7%" /><col style="width:7%" /><col style="width:9%" />
+            <col style="width:16%" /><col style="width:15%" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>Rival</th>
+              <th>Watch</th>
+              <th class="num" title="Market cap $20K or more">Live</th>
+              <th class="num" title="Market cap $3K up to $20K">Thin</th>
+              <th class="num" title="Market cap under $3K">Rugged</th>
+              <th class="num" title="No market cap yet">No pool</th>
+              <th class="num">Tokens</th>
+              <th class="num">24h</th>
+              <th>Latest</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rivals.length ? rivals.map(solRivalRow).join("") : `<tr><td colspan="10"><div class="empty"><h3>No Solana rivals yet</h3><p>Add a dev wallet. New launches, paid updates, and rugs show up here.</p></div></td></tr>`}
+          </tbody>
+        </table>
+      </div>
     </div>`;
 }
 
-function solRivalCard(rival) {
-  const fresh = Number(rival.seen_at) && Date.now() / 1000 - Number(rival.seen_at) < 30;
-  const last = Number(rival.lastLaunch) ? `Last launch ${formatKst(rival.lastLaunch, true)} ${zoneLabel()}` : "No launches yet";
-  return `<article class="card rival sol">
-    <i class="swatch" style="background:${esc(rival.color)}"></i>
-    <div>
-      <div class="name">${esc(rival.label)} ${Number(rival.enabled) === 0 ? `<span class="pill drained">paused</span>` : ""}</div>
-      <div class="addr">${esc(rival.address)} ${copyIcon(rival.address)}</div>
-      <div class="day-line muted">${esc(last)} · ${fresh ? "Watching" : "Connecting"}</div>
-      ${rival.notes ? `<div class="muted" style="margin-top:6px;white-space:normal">${esc(rival.notes)}</div>` : ""}
-    </div>
-    <div><b>${Number(rival.tokens) || 0}</b><div class="muted">tokens</div></div>
-    <div class="mini-actions">
-      <button class="switch ${Number(rival.enabled) === 0 ? "" : "on"}" type="button" data-act="toggle-sol" data-id="${rival.id}" aria-pressed="${Number(rival.enabled) === 0 ? "false" : "true"}" aria-label="${Number(rival.enabled) === 0 ? "Enable rival" : "Disable rival"}" title="${Number(rival.enabled) === 0 ? "Off" : "On"}"><span></span></button>
-      <a class="btn" href="https://gmgn.ai/sol/address/${esc(rival.address)}" target="_blank" rel="noreferrer">GMGN</a>
-      ${iconAction({ kind: "edit", label: "Edit", act: "edit-sol", id: rival.id })}
-      ${iconAction({ kind: "delete", label: "Delete", act: "remove-sol", id: rival.id })}
-    </div>
-  </article>`;
+function solRivalStats(rival) {
+  const tokens = (solData().tokens || []).filter((token) => String(token.rival_id) === String(rival.id));
+  const counts = { live: 0, thin: 0, rugged: 0, unlisted: 0 };
+  const since = Date.now() / 1000 - 24 * 3600;
+  let day = 0;
+  let paid = 0;
+  let latest = null;
+  for (const token of tokens) {
+    if (counts[token.status] != null) counts[token.status] += 1;
+    if (Number(token.created_at) >= since) day += 1;
+    if ((token.payments || []).some((payment) => Number(payment.paid_at) >= since)) paid += 1;
+    if (!latest || Number(token.created_at) > Number(latest.created_at)) latest = token;
+  }
+  return { ...counts, tokens: tokens.length, day, paid, latest };
+}
+
+function solCount(rival, status, value, title) {
+  return `<button class="board-num" type="button" data-act="sol-rival-tokens" data-id="${rival.id}" data-status="${status}" title="${esc(title)}">${esc(Number(value || 0).toLocaleString())}</button>`;
+}
+
+function solWatchCell(rival) {
+  const seen = Number(rival.seen_at) || 0;
+  const paused = Number(rival.enabled) === 0;
+  const fresh = seen && Date.now() / 1000 - seen < 30;
+  const label = paused ? "Paused" : fresh ? "Watching" : "Connecting";
+  const tone = paused ? "drained" : fresh ? "live" : "thin";
+  const age = seen ? `Wallet checked ${formatAge(seen)} ago` : "The wallet feed has not reported yet";
+  return `<div class="sol-watch" title="${esc(age)}"><span class="pill ${tone}">${label}</span><span>${esc(seen ? `${formatAge(seen)} ago` : "—")}</span></div>`;
+}
+
+function solDayCell(stats) {
+  if (!stats.day && !stats.paid) return `<div class="day-stat" title="No launches or paid updates in the last 24 hours"><b>—</b><span>none</span></div>`;
+  const launches = `${stats.day} launch${stats.day === 1 ? "" : "es"}`;
+  const paid = `${stats.paid} with a paid update`;
+  return `<div class="day-stat" title="${esc(`${launches} · ${paid}`)}"><b>${stats.day ? stats.day.toLocaleString() : "—"}</b><span>${stats.paid} paid</span></div>`;
+}
+
+function solLatestCell(rival, token) {
+  if (!token) return `<div class="day-stat"><b>—</b><span>none</span></div>`;
+  const status = token.status === "unlisted" ? "no pool" : token.status || "unlisted";
+  const cap = formatCap(token.market_cap) || "no cap";
+  const when = token.created_at ? `${formatKst(token.created_at, true)} ${zoneLabel()}` : "";
+  const title = [token.symbol || token.name || "Token", status, cap, when].filter(Boolean).join(" · ");
+  return `<button class="sol-latest" type="button" data-act="sol-rival-tokens" data-id="${rival.id}" title="${esc(title)}"><b>${esc(token.symbol || token.name || "Token")}</b><span><i class="pill ${esc(token.status || "unlisted")}">${esc(status)}</i> ${esc(cap)} · ${esc(formatAge(token.created_at))}</span></button>`;
+}
+
+function solRivalRow(rival) {
+  const stats = solRivalStats(rival);
+  const tokenTitle = `${stats.tokens} tokens · ${stats.live} live · ${stats.thin} thin · ${stats.rugged} rugged · ${stats.unlisted} no pool`;
+  return `<tr>
+    <td>
+      <div class="rival-id">
+        <button class="sol-rival-open" type="button" data-act="sol-rival-tokens" data-id="${rival.id}" title="${esc(rival.notes || "Open this rival's tokens")}">
+          <i class="swatch" style="background:${esc(rival.color)}"></i>
+          <span>
+            <span class="name">${esc(rival.label)} ${Number(rival.enabled) === 0 ? `<i class="pill drained">paused</i>` : ""}</span>
+            <span class="addr">${esc(shortAddr(rival.address))}</span>
+          </span>
+        </button>
+        ${copyIcon(rival.address)}
+      </div>
+    </td>
+    <td>${solWatchCell(rival)}</td>
+    <td class="num live">${solCount(rival, "live", stats.live, "Live tokens, market cap $20K or more")}</td>
+    <td class="num thin">${solCount(rival, "thin", stats.thin, "Thin tokens, market cap $3K up to $20K")}</td>
+    <td class="num rug">${solCount(rival, "rugged", stats.rugged, "Rugged tokens, market cap under $3K")}</td>
+    <td class="num">${solCount(rival, "unlisted", stats.unlisted, "Tokens with no market cap yet")}</td>
+    <td class="num">${solCount(rival, "all", stats.tokens, tokenTitle)}</td>
+    <td class="num">${solDayCell(stats)}</td>
+    <td>${solLatestCell(rival, stats.latest)}</td>
+    <td>
+      <div class="mini-actions">
+        <button class="switch ${Number(rival.enabled) === 0 ? "" : "on"}" type="button" data-act="toggle-sol" data-id="${rival.id}" aria-pressed="${Number(rival.enabled) === 0 ? "false" : "true"}" aria-label="${Number(rival.enabled) === 0 ? "Enable rival" : "Disable rival"}" title="${Number(rival.enabled) === 0 ? "Off" : "On"}"><span></span></button>
+        <a class="btn" href="https://gmgn.ai/sol/address/${esc(rival.address)}" target="_blank" rel="noreferrer">GMGN</a>
+        ${iconAction({ kind: "edit", label: "Edit", act: "edit-sol", id: rival.id })}
+        ${iconAction({ kind: "delete", label: "Delete", act: "remove-sol", id: rival.id })}
+      </div>
+    </td>
+  </tr>`;
 }
 
 function viewSolTokens() {
@@ -6098,6 +6184,17 @@ async function onClick(event) {
   if (act === "add") {
     state.modal = { mode: "add", color: COLORS[0] };
     paintModal();
+    return;
+  }
+  if (act === "sol-rival-tokens") {
+    state.tokenChain = "sol";
+    state.solRival = button.dataset.id || "all";
+    state.tokenStatus = button.dataset.status || "all";
+    state.query = "";
+    state.pages.tokens = 1;
+    enterRoute("tokens");
+    location.hash = "/tokens";
+    paint();
     return;
   }
   if (act === "add-sol") {
