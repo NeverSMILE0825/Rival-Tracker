@@ -548,11 +548,14 @@ export function narrativeAlertLevels(key) {
 }
 
 export function markNarrativeAlert(key, level) {
-  db.prepare(
-    `INSERT INTO narrative_alerts(narrative_key, level, alerted_at)
-     VALUES(?, ?, ?)
-     ON CONFLICT(narrative_key, level) DO UPDATE SET alerted_at = excluded.alerted_at`,
-  ).run(key, level, nowSec());
+  const result = db
+    .prepare(
+      `INSERT INTO narrative_alerts(narrative_key, level, alerted_at)
+       VALUES(?, ?, ?)
+       ON CONFLICT(narrative_key, level) DO NOTHING`,
+    )
+    .run(key, level, nowSec());
+  return Number(result.changes) > 0;
 }
 
 export function clearNarrativeAlert(key, level) {
@@ -1767,6 +1770,17 @@ export function setIncomeMark(address, wei) {
   db.prepare("UPDATE tokens SET income_mark = ? WHERE address = ?").run(String(wei), String(address || "").toLowerCase());
 }
 
+export function claimIncomeLine(address, previous, next) {
+  const key = String(address || "").toLowerCase();
+  const nextText = String(next);
+  if (previous == null) {
+    const result = db.prepare("UPDATE tokens SET income_mark = ? WHERE address = ? AND income_mark IS NULL").run(nextText, key);
+    return Number(result.changes) > 0;
+  }
+  const result = db.prepare("UPDATE tokens SET income_mark = ? WHERE address = ? AND income_mark = ?").run(nextText, key, String(previous));
+  return Number(result.changes) > 0;
+}
+
 export function listTokensForGmgn(limit = 4) {
   const now = nowSec();
   const fresh = now - 30 * 60;
@@ -1856,7 +1870,12 @@ export function listPendingGmgnAlerts() {
 }
 
 export function markGmgnAlerted(id) {
-  db.prepare("UPDATE token_gmgn_activity SET alerted = 1 WHERE id = ?").run(Number(id) || 0);
+  const result = db.prepare("UPDATE token_gmgn_activity SET alerted = 1 WHERE id = ? AND alerted = 0").run(Number(id) || 0);
+  return Number(result.changes) > 0;
+}
+
+export function releaseGmgnAlert(id) {
+  db.prepare("UPDATE token_gmgn_activity SET alerted = 0 WHERE id = ?").run(Number(id) || 0);
 }
 
 export function noteMarketCap(address, cap) {
@@ -2271,7 +2290,12 @@ export function listUnalertedPaid() {
 }
 
 export function markPaidAlerted(fingerprint) {
-  db.prepare("UPDATE token_paid SET alerted = 1 WHERE fingerprint = ?").run(fingerprint);
+  const result = db.prepare("UPDATE token_paid SET alerted = 1 WHERE fingerprint = ? AND alerted = 0").run(fingerprint);
+  return Number(result.changes) > 0;
+}
+
+export function releasePaidAlert(fingerprint) {
+  db.prepare("UPDATE token_paid SET alerted = 0 WHERE fingerprint = ?").run(fingerprint);
 }
 
 export function replaceTokenPairs(tokenAddress, pairs) {
@@ -2346,6 +2370,29 @@ export function addEvent({ kind, message, competitorId, address }) {
   db.prepare(
     `INSERT INTO events(kind, message, competitor_id, address, created_at, seen) VALUES(?, ?, ?, ?, ?, 0)`,
   ).run(kind, message, competitorId ?? null, address ?? null, nowSec());
+}
+
+export function claimEvent({ kind, message, competitorId, address }) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const existing = db.prepare("SELECT id FROM events WHERE kind = ? AND address = ? LIMIT 1").get(kind, address);
+    if (existing) {
+      db.exec("ROLLBACK");
+      return false;
+    }
+    db.prepare(
+      `INSERT INTO events(kind, message, competitor_id, address, created_at, seen) VALUES(?, ?, ?, ?, ?, 0)`,
+    ).run(kind, message, competitorId ?? null, address ?? null, nowSec());
+    db.exec("COMMIT");
+    return true;
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      /* the transaction is already closed */
+    }
+    throw error;
+  }
 }
 
 export function markEventsSeen() {
@@ -2681,11 +2728,21 @@ export function listSolBandAlerts() {
 }
 
 export function markSolThinAlerted(address) {
-  db.prepare("UPDATE sol_tokens SET thin_alerted = 1 WHERE address = ?").run(address);
+  const result = db.prepare("UPDATE sol_tokens SET thin_alerted = 1 WHERE address = ? AND thin_alerted = 0").run(address);
+  return Number(result.changes) > 0;
+}
+
+export function releaseSolThinAlert(address) {
+  db.prepare("UPDATE sol_tokens SET thin_alerted = 0 WHERE address = ?").run(address);
 }
 
 export function markSolCapRugAlerted(address) {
-  db.prepare("UPDATE sol_tokens SET cap_rug_alerted = 1 WHERE address = ?").run(address);
+  const result = db.prepare("UPDATE sol_tokens SET cap_rug_alerted = 1 WHERE address = ? AND cap_rug_alerted = 0").run(address);
+  return Number(result.changes) > 0;
+}
+
+export function releaseSolCapRugAlert(address) {
+  db.prepare("UPDATE sol_tokens SET cap_rug_alerted = 0 WHERE address = ?").run(address);
 }
 
 export function saveSolLaunchBalance(address, lamports, tx) {
@@ -2721,7 +2778,12 @@ export function saveSolRugBalance(address, lamports, tx, at, alerted) {
 }
 
 export function markSolRugAlerted(address) {
-  db.prepare("UPDATE sol_tokens SET rug_alerted = 1 WHERE address = ?").run(address);
+  const result = db.prepare("UPDATE sol_tokens SET rug_alerted = 1 WHERE address = ? AND rug_alerted = 0").run(address);
+  return Number(result.changes) > 0;
+}
+
+export function releaseSolRugAlert(address) {
+  db.prepare("UPDATE sol_tokens SET rug_alerted = 0 WHERE address = ?").run(address);
 }
 
 export function markSolRugSearched(address) {
@@ -2749,7 +2811,12 @@ export function listSolBalanceTargets() {
 }
 
 export function markSolLaunchAlerted(address) {
-  db.prepare("UPDATE sol_tokens SET launch_alerted = 1 WHERE address = ?").run(address);
+  const result = db.prepare("UPDATE sol_tokens SET launch_alerted = 1 WHERE address = ? AND launch_alerted = 0").run(address);
+  return Number(result.changes) > 0;
+}
+
+export function releaseSolLaunchAlert(address) {
+  db.prepare("UPDATE sol_tokens SET launch_alerted = 0 WHERE address = ?").run(address);
 }
 
 export function listSolTokenMints() {
@@ -2808,7 +2875,12 @@ export function listUnalertedSolPaid() {
 }
 
 export function markSolPaidAlerted(fingerprint) {
-  db.prepare("UPDATE sol_paid SET alerted = 1 WHERE fingerprint = ?").run(fingerprint);
+  const result = db.prepare("UPDATE sol_paid SET alerted = 1 WHERE fingerprint = ? AND alerted = 0").run(fingerprint);
+  return Number(result.changes) > 0;
+}
+
+export function releaseSolPaidAlert(fingerprint) {
+  db.prepare("UPDATE sol_paid SET alerted = 0 WHERE fingerprint = ?").run(fingerprint);
 }
 
 export function solSnapshot() {

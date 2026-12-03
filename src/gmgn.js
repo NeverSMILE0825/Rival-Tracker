@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { listPendingGmgnAlerts, listTokensForAth, listTokensForGmgn, markGmgnAlerted, saveTokenAth, saveTokenGmgn } from "./db.js";
+import { listPendingGmgnAlerts, listTokensForAth, listTokensForGmgn, markGmgnAlerted, releaseGmgnAlert, saveTokenAth, saveTokenGmgn } from "./db.js";
 import { notifyGmgn } from "./telegram.js";
 import { nowSec, sleep } from "./util.js";
 
@@ -361,10 +361,12 @@ async function deliverGmgnAlerts() {
       markGmgnAlerted(row.id);
       continue;
     }
+    if (!markGmgnAlerted(row.id)) continue;
     try {
       const sent = await notifyGmgn(row);
-      if (sent) markGmgnAlerted(row.id);
+      if (!sent) releaseGmgnAlert(row.id);
     } catch (error) {
+      releaseGmgnAlert(row.id);
       console.error("gmgn alert", error.message);
     }
   }

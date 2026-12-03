@@ -1,7 +1,7 @@
 import https from "node:https";
 import { Worker } from "node:worker_threads";
 import { inDetectLane, transactionLaunch } from "./chain.js";
-import { addEvent, getSettings, getToken, hasEvent, saveSettings, setTokenLaunch, tokenExists, upsertToken } from "./db.js";
+import { claimEvent, getSettings, getToken, saveSettings, setTokenLaunch, tokenExists, upsertToken } from "./db.js";
 import { lookupLaunch } from "./launch.js";
 import { relateToken } from "./relate.js";
 import { watchNarrative } from "./narrative.js";
@@ -176,7 +176,6 @@ async function considerPool(pool, createdAt, siblings = []) {
     });
     void watchNarrative({ name: token.name, symbol: token.symbol, createdAt: launchedAt });
   }
-  if (hasEvent("launch", address)) return "skip";
   const stored = getToken(address);
   const detectedAt = nowSec();
   const eventAt = Number(stored?.created_at) || launchedAt;
@@ -184,12 +183,12 @@ async function considerPool(pool, createdAt, siblings = []) {
     console.error("fast launch already old", token.symbol, address, `${detectedAt - eventAt}s`);
     return "skip";
   }
-  addEvent({
+  if (!claimEvent({
     kind: "launch",
     competitorId: related.competitorId,
     address,
     message: `${token.symbol} launched · ${related.rival}`,
-  });
+  })) return "skip";
   watchPaid(address);
   void notifyLaunch({
     fast: true,

@@ -5,6 +5,7 @@ import {
   listTokenAddresses,
   listUnalertedPaid,
   markPaidAlerted,
+  releasePaidAlert,
   savePaid,
   saveSettings,
   setTokenBanner,
@@ -509,10 +510,12 @@ async function deliverAlerts() {
       markPaidAlerted(row.fingerprint);
       continue;
     }
+    if (!markPaidAlerted(row.fingerprint)) continue;
     try {
       const sent = await notifyPaid(row);
-      if (sent) markPaidAlerted(row.fingerprint);
+      if (!sent) releasePaidAlert(row.fingerprint);
     } catch (error) {
+      releasePaidAlert(row.fingerprint);
       console.error("paid alert", error.message);
     }
   }

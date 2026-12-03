@@ -1,6 +1,6 @@
 import { parentPort } from "node:worker_threads";
 import { codeAt, liveGetBlock, liveHeadBlock, liveReceipts, mintedTokens, readTokenMeta } from "./chain.js";
-import { addEvent, getSettings, getToken, hasEvent, listCompetitors, listLaunchWatchers, recordFunding, saveSettings, setTokenLaunch, tokenExists, upsertToken } from "./db.js";
+import { claimEvent, getSettings, getToken, listCompetitors, listLaunchWatchers, recordFunding, saveSettings, setTokenLaunch, tokenExists, upsertToken } from "./db.js";
 import { lookupLaunch } from "./launch.js";
 import { watchNarrative } from "./narrative.js";
 import { notifyLaunch } from "./telegram.js";
@@ -103,13 +103,12 @@ function publishChainLaunch({ address, meta, watcher, timestamp, blockNumber, ha
       setTokenLaunch(address, { createdAt: timestamp, createdBlock: blockNumber, createdTx: hash, confirmed: false });
     }
   }
-  if (hasEvent("launch", address)) return;
-  addEvent({
+  if (!claimEvent({
     kind: "launch",
     competitorId: watcher.competitorId,
     address,
     message: `${meta.symbol} launched · ${watcher.rival}`,
-  });
+  })) return;
   rememberPaid(address);
   void notifyLaunch({
     fast: true,

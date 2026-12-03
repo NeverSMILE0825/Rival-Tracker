@@ -134,8 +134,9 @@ function collect(token) {
     const open = narrativeAlertLevels(key);
     for (const level of config.levels) {
       if (count < level.count || open.has(level.id)) continue;
-      markNarrativeAlert(key, level.id);
+      if (!markNarrativeAlert(key, level.id)) continue;
       pending.push({
+        key,
         level: level.id,
         label: labelFor(key),
         count,
@@ -149,7 +150,12 @@ function collect(token) {
 
 async function deliver(pending) {
   for (const item of pending) {
-    await sendTelegram(trendText(item), { buttons: { inline_keyboard: [] }, bot: "trend" });
+    try {
+      await sendTelegram(trendText(item), { buttons: { inline_keyboard: [] }, bot: "trend" });
+    } catch (error) {
+      clearNarrativeAlert(item.key, item.level);
+      throw error;
+    }
   }
 }
 

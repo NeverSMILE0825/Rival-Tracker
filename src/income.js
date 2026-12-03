@@ -1,4 +1,4 @@
-import { getSettings, getToken, saveSettings, setIncomeMark } from "./db.js";
+import { claimIncomeLine, getSettings, getToken, saveSettings, setIncomeMark } from "./db.js";
 import { notifyIncome } from "./telegram.js";
 
 const LEGACY = [0n, 500000000000000000n, 1000000000000000000n, 3000000000000000000n, 5000000000000000000n, 10000000000000000000n];
@@ -91,7 +91,7 @@ export function noteIncome(address) {
       return;
     }
     if (!String(settings.incomeBotToken || "").trim()) return;
-    setIncomeMark(token.address, mark);
+    if (!claimIncomeLine(token.address, previous, mark)) return;
     if (!best) return;
     notifyIncome(token, best.label).catch((error) => {
       console.error("income alert", token.symbol || token.address, error.message);

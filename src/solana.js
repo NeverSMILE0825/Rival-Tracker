@@ -17,6 +17,11 @@ import {
   markSolRugAlerted,
   markSolSeen,
   markSolThinAlerted,
+  releaseSolCapRugAlert,
+  releaseSolLaunchAlert,
+  releaseSolPaidAlert,
+  releaseSolRugAlert,
+  releaseSolThinAlert,
   saveSolLaunchBalance,
   saveSolPaid,
   resetSolRugBalances,
@@ -557,10 +562,12 @@ async function publishLaunch(address, rival) {
     markSolLaunchAlerted(address);
     return;
   }
+  if (!markSolLaunchAlerted(address)) return;
   try {
     const sent = await notifySolLaunch({ ...token, rival: rival.label, detected_at: nowSec() });
-    if (sent) markSolLaunchAlerted(address);
+    if (!sent) releaseSolLaunchAlert(address);
   } catch (error) {
+    releaseSolLaunchAlert(address);
     console.error("solana launch", error.message);
   }
   } finally {
@@ -820,10 +827,12 @@ async function deliverPaid() {
       markSolPaidAlerted(row.fingerprint);
       continue;
     }
+    if (!markSolPaidAlerted(row.fingerprint)) continue;
     try {
       const sent = await notifySolPaid(row);
-      if (sent) markSolPaidAlerted(row.fingerprint);
+      if (!sent) releaseSolPaidAlert(row.fingerprint);
     } catch (error) {
+      releaseSolPaidAlert(row.fingerprint);
       console.error("solana paid", error.message);
     }
   }
@@ -929,10 +938,12 @@ async function deliverRugs() {
       markSolRugAlerted(token.address);
       continue;
     }
+    if (!markSolRugAlerted(token.address)) continue;
     try {
       const sent = await notifySolRug({ ...token, detected_at: nowSec() });
-      if (sent) markSolRugAlerted(token.address);
+      if (!sent) releaseSolRugAlert(token.address);
     } catch (error) {
+      releaseSolRugAlert(token.address);
       console.error("solana rug", error.message);
     }
   }
@@ -948,15 +959,18 @@ async function deliverSolBands() {
 }
 
 async function sendSolBand(row, band, at, since, settings) {
-  const mark = band === "thin" ? markSolThinAlerted : markSolCapRugAlerted;
+  const claim = band === "thin" ? markSolThinAlerted : markSolCapRugAlerted;
+  const release = band === "thin" ? releaseSolThinAlert : releaseSolCapRugAlert;
   if (settings.telegramAlerts !== "1" || !since || at + 120 < since || nowSec() - at > 15 * 60) {
-    mark(row.address);
+    claim(row.address);
     return;
   }
+  if (!claim(row.address)) return;
   try {
     const sent = await notifySolStatus({ ...row, detected_at: nowSec() }, band);
-    if (sent) mark(row.address);
+    if (!sent) release(row.address);
   } catch (error) {
+    release(row.address);
     console.error("solana status", error.message);
   }
 }

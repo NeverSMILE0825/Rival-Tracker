@@ -1,5 +1,6 @@
 import {
   addEvent,
+  claimEvent,
   countQueued,
   countTokensForDeployer,
   dueDeployers,
@@ -862,13 +863,12 @@ async function saveMints(competitor, tx, receipt) {
         createdAt: Number(tx.timeStamp),
       });
       if (getSettings().fastMode !== "1") {
-        addEvent({
+        if (claimEvent({
           kind: "launch",
           competitorId: competitor.id,
           address: token.address,
           message: `${token.meta.symbol} launched by ${competitor.label} · ${zonedStamp(Number(tx.timeStamp))}`,
-        });
-        notifyLaunch({
+        })) notifyLaunch({
           symbol: token.meta.symbol,
           name: token.meta.name,
           address: token.address,
@@ -1044,13 +1044,12 @@ async function inspectDeployer(address, settings) {
           });
           const rival = fundings[0];
           if (getSettings().fastMode !== "1") {
-            addEvent({
+            if (claimEvent({
               kind: "launch",
               competitorId: rival.competitor_id,
               address: token.address,
               message: `${token.meta.symbol} launched · ${rival.label} · ${zonedStamp(Number(tx.timeStamp))}`,
-            });
-            notifyLaunch({
+            })) notifyLaunch({
               symbol: token.meta.symbol,
               name: token.meta.name,
               address: token.address,
