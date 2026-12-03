@@ -270,14 +270,21 @@ function mintRaw(tx, owner, mint, side) {
   return seen ? total : null;
 }
 
-function devSoldOut(tx, dev, mint) {
+function devSold(tx, dev, mint) {
   if (!tx || createsMint(tx, mint)) return false;
   const logs = tx?.meta?.logMessages || [];
-  if (logs.some((line) => /Instruction: Migrate\b/.test(line))) return false;
   if (!logs.some((line) => /Instruction: (?:Sell(?:V2)?|PumpSwapSell)\b/.test(line))) return false;
   const before = mintRaw(tx, dev, mint, "preTokenBalances");
   const after = mintRaw(tx, dev, mint, "postTokenBalances");
-  return before != null && before > 0n && (after == null || after === 0n);
+  return before != null && before > 0n && (after == null || after < before);
+}
+
+function devSoldOut(tx, dev, mint) {
+  if (!devSold(tx, dev, mint)) return false;
+  const logs = tx?.meta?.logMessages || [];
+  if (logs.some((line) => /Instruction: Migrate\b/.test(line))) return false;
+  const after = mintRaw(tx, dev, mint, "postTokenBalances");
+  return after == null || after === 0n;
 }
 
 const pendingExit = new Map();
@@ -300,6 +307,7 @@ function rememberExit(token, exit) {
   if (previous && previous.blockTime === exit.blockTime && previous.pool && !exit.pool) return;
   pendingExit.set(token.address, exit);
   if (exit.pool || token.status === "rugged") saveExit(token, exit);
+  refreshAfterExit(token.address);
 }
 
 function applyTxBalances(tx, dev, signature, blockTime) {
@@ -309,9 +317,9 @@ function applyTxBalances(tx, dev, signature, blockTime) {
   for (const token of tracked) {
     if (createsMint(tx, token.address)) saveSolLaunchBalance(token.address, sol, signature);
     const pool = rugsPool(tx, token.address);
-    const sold = devSoldOut(tx, dev, token.address);
-    if (!pool && !sold) continue;
-    rememberExit(token, { sol, signature, blockTime: blockTime || 0, pool });
+    const soldOut = devSoldOut(tx, dev, token.address);
+    if (pool || soldOut) rememberExit(token, { sol, signature, blockTime: blockTime || 0, pool });
+    else if (devSold(tx, dev, token.address)) refreshAfterExit(token.address);
   }
 }
 
@@ -450,7 +458,19 @@ async function acceptCreators(rows, rivals, tx = null, signature = "", blockTime
   }
 }
 
+const marketReads = new Map();
+
 async function fillMarket(address) {
+  const current = marketReads.get(address);
+  if (current) return current;
+  const run = readSolMarket(address).finally(() => {
+    if (marketReads.get(address) === run) marketReads.delete(address);
+  });
+  marketReads.set(address, run);
+  return run;
+}
+
+async function readSolMarket(address) {
   let response;
   try {
     response = await fetch(`https://api.dexscreener.com/tokens/v1/solana/${address}`, { signal: AbortSignal.timeout(4000) });
@@ -489,6 +509,35 @@ async function fillMarket(address) {
       if (cached) saveExit(token, cached);
       else await captureRuggedNow(address);
     }
+  }
+}
+
+const exitRefresh = new Set();
+
+function refreshAfterExit(address) {
+  if (!address || exitRefresh.has(address)) return;
+  exitRefresh.add(address);
+  fillMarket(address)
+    .then(() => deliverSolBands())
+    .catch((error) => console.error("solana rug watch", error.message))
+    .finally(() => exitRefresh.delete(address));
+}
+
+async function watchOpenMarkets() {
+  while (true) {
+    const startedAt = Date.now();
+    try {
+      const mints = listSolBalanceTargets()
+        .filter((token) => token.status !== "rugged")
+        .map((token) => token.address);
+      for (let index = 0; index < mints.length; index += 4) {
+        await Promise.all(mints.slice(index, index + 4).map((mint) => fillMarket(mint)));
+        await deliverSolBands();
+      }
+    } catch (error) {
+      console.error("solana rug watch", error.message);
+    }
+    await sleep(Math.max(1000, 15000 - (Date.now() - startedAt)));
   }
 }
 
@@ -1019,6 +1068,7 @@ async function runSolWatch() {
   listLoop();
   paidLoop();
   marketLoop();
+  watchOpenMarkets();
 }
 
 if (parentPort) runSolWatch();
