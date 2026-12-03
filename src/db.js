@@ -953,7 +953,6 @@ for (const [name, definition] of [
 }
 db.prepare("UPDATE tokens SET market_cap = NULL WHERE market_cap > 1000000000000").run();
 db.prepare("UPDATE token_pairs SET market_cap = NULL WHERE market_cap > 1000000000000").run();
-const liquidityFloor = Number(db.prepare("SELECT value FROM settings WHERE key = 'rugLiquidityUsd'").get()?.value) || 1500;
 db.prepare(
   `UPDATE tokens SET liquidity_added = 1
    WHERE IFNULL(liquidity_added, 0) = 0
@@ -964,16 +963,6 @@ db.prepare(
        OR liquidity_usd IS NOT NULL
        OR address IN (SELECT token_address FROM token_pairs)
      )`,
-).run();
-db.prepare(
-  `UPDATE tokens SET status = 'rugged'
-   WHERE liquidity_added = 1 AND status = 'unlisted'
-     AND IFNULL(peak_liquidity_usd, 0) >= ?
-     AND (liquidity_usd IS NULL OR liquidity_usd < ?)`,
-).run(liquidityFloor, liquidityFloor * 0.25);
-db.prepare(
-  `UPDATE tokens SET status = 'thin'
-   WHERE liquidity_added = 1 AND status = 'unlisted'`,
 ).run();
 for (const [name, definition] of [
   ["profit_wei", "TEXT"],
@@ -1952,9 +1941,13 @@ export function saveLiquidityCursor(address, block, done) {
 }
 
 export function updateTokenMarket(address, fields) {
-  const current = db.prepare("SELECT peak_liquidity_usd FROM tokens WHERE address = ?").get(address);
+  const current = db.prepare("SELECT peak_liquidity_usd, status FROM tokens WHERE address = ?").get(address);
   if (!current) return;
   const peak = Math.max(Number(current.peak_liquidity_usd) || 0, Number(fields.peakLiquidityUsd) || 0);
+  const rawCap = fields.marketCap;
+  const cap = Number(rawCap);
+  const capOk = rawCap != null && rawCap !== "" && Number.isFinite(cap) && cap >= 0 && cap <= 1e12;
+  const status = capOk ? capStatus(cap) : current.status || "unlisted";
   db.prepare(
     `UPDATE tokens SET
        pair_address = ?, dex = ?, price_usd = ?, liquidity_usd = ?, market_cap = ?, fdv = ?,
@@ -1976,7 +1969,7 @@ export function updateTokenMarket(address, fields) {
     fields.txnsTotal == null ? null : fields.txnsTotal,
     peak,
     fields.pairCreatedAt,
-    fields.status,
+    status,
     fields.dextoolsUrl,
     fields.dexscreenerUrl,
     nowSec(),
@@ -2575,7 +2568,8 @@ export function saveSolToken(fields) {
 const SOL_LIVE_CAP = 20000;
 const SOL_THIN_CAP = 3000;
 
-export function solCapStatus(marketCap) {
+export function capStatus(marketCap) {
+  if (marketCap == null || marketCap === "") return "";
   const cap = Number(marketCap);
   if (!Number.isFinite(cap) || cap < 0 || cap > 1e12) return "";
   if (cap >= SOL_LIVE_CAP) return "live";
@@ -2583,17 +2577,32 @@ export function solCapStatus(marketCap) {
   return "rugged";
 }
 
+const CAP_BAND_SQL = `CASE
+  WHEN market_cap >= ${SOL_LIVE_CAP} THEN 'live'
+  WHEN market_cap >= ${SOL_THIN_CAP} THEN 'thin'
+  WHEN market_cap IS NOT NULL AND market_cap >= 0 THEN 'rugged'
+  ELSE status
+END`;
+
 export function applySolCapBands() {
   db.prepare(
-    `UPDATE sol_tokens
-     SET status = CASE
-       WHEN market_cap >= ${SOL_LIVE_CAP} THEN 'live'
-       WHEN market_cap >= ${SOL_THIN_CAP} THEN 'thin'
-       WHEN market_cap IS NOT NULL AND market_cap >= 0 THEN 'rugged'
-       ELSE status
-     END`,
+    `UPDATE tokens
+     SET market_cap = (
+       SELECT MAX(p.market_cap) FROM token_pairs p
+       WHERE p.token_address = tokens.address AND p.market_cap > 0 AND p.market_cap <= 1000000000000
+     )
+     WHERE (market_cap IS NULL OR market_cap <= 0)
+       AND EXISTS (
+         SELECT 1 FROM token_pairs p
+         WHERE p.token_address = tokens.address AND p.market_cap > 0 AND p.market_cap <= 1000000000000
+       )`,
   ).run();
+  db.prepare(`UPDATE sol_tokens SET status = ${CAP_BAND_SQL}`).run();
+  db.prepare(`UPDATE tokens SET status = ${CAP_BAND_SQL}`).run();
+  db.prepare(`UPDATE token_pairs SET status = ${CAP_BAND_SQL}`).run();
 }
+
+applySolCapBands();
 
 export function updateSolMarket(address, fields) {
   const current = db.prepare("SELECT status, peak_liquidity_usd, market_cap FROM sol_tokens WHERE address = ?").get(address);
@@ -2603,7 +2612,7 @@ export function updateSolMarket(address, fields) {
   const peak = Math.max(Number(current.peak_liquidity_usd) || 0, seenLiquidity);
   const nextCap = Number(fields.marketCap);
   const capOk = Number.isFinite(nextCap) && nextCap >= 0 && nextCap <= 1e12;
-  const status = capOk ? solCapStatus(nextCap) : current.status || "unlisted";
+  const status = capOk ? capStatus(nextCap) : current.status || "unlisted";
   const previousCap = Number(current.market_cap);
   const hadCap = Number.isFinite(previousCap) && previousCap > 0;
   const becameThin = capOk && hadCap && previousCap >= SOL_LIVE_CAP && nextCap < SOL_LIVE_CAP && nextCap >= SOL_THIN_CAP;

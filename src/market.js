@@ -1,15 +1,9 @@
-import { getSettings, getToken, listTokenAddresses, noteLiquidityAdded, noteMarketCap, replaceTokenPairs, setTokenBanner, updateTokenMarket } from "./db.js";
+import { capStatus, getSettings, getToken, listTokenAddresses, noteLiquidityAdded, noteMarketCap, replaceTokenPairs, setTokenBanner, updateTokenMarket } from "./db.js";
 import { fetchAlikePools, fetchPairSwaps, pickMainV4, quoteScore } from "./v4pools.js";
 import { nowSec, sleep } from "./util.js";
 
-function classify(liquidity, peak, threshold) {
-  if (liquidity == null) {
-    if (peak >= threshold) return "rugged";
-    return "unlisted";
-  }
-  if (liquidity >= threshold) return "live";
-  if (peak >= threshold && liquidity < threshold * 0.25) return "rugged";
-  return "thin";
+function classify(marketCap, fallback = "unlisted") {
+  return capStatus(marketCap) || fallback || "unlisted";
 }
 
 function isPoolId(value) {
@@ -36,9 +30,8 @@ function usableCap(value) {
   return number > 0 && number <= 1e12 ? number : 0;
 }
 
-function pairStatus(liquidity, threshold) {
-  if (liquidity >= threshold) return "live";
-  return "thin";
+function pairStatus(marketCap) {
+  return capStatus(marketCap) || "unlisted";
 }
 
 function pairRecord(pair, threshold) {
@@ -59,7 +52,7 @@ function pairRecord(pair, threshold) {
     txnsBuys: buys,
     txnsSells: sells,
     pairCreatedAt: pair.pairCreatedAt ? Math.floor(Number(pair.pairCreatedAt) / 1000) : null,
-    status: pairStatus(liquidity, threshold),
+    status: pairStatus(usableCap(pair.marketCap) || usableCap(pair.fdv) || null),
     dextoolsUrl: dextoolsUrl(pair.pairAddress),
     dexscreenerUrl: pair.url || null,
     quoteSymbol: pair.quoteToken?.symbol || null,
@@ -176,7 +169,7 @@ async function attachV4Pairs(token, records, threshold) {
       txns24h: null,
       txnsTotal: pool.tx || null,
       pairCreatedAt: null,
-      status: pool.tx > 0 && !(pool.liquidity > 0) ? "thin" : pairStatus(pool.liquidity, threshold),
+      status: pairStatus(null),
       dextoolsUrl: dextoolsUrl(pool.id),
       dexscreenerUrl: null,
       fee: pool.fee,
@@ -245,7 +238,7 @@ async function rememberLaunchMarket(token, pairs) {
     txnsTotal: v4 ? (winner.txnsTotal == null ? null : winner.txnsTotal) : largestCount(winner.txns24h, existing.txns_total),
     peakLiquidityUsd: Math.max(previousPeak, liquidity),
     pairCreatedAt: winner.pairCreatedAt || existing.pair_created_at,
-    status: classify(liquidity, Math.max(previousPeak, liquidity), threshold),
+    status: classify(winner.marketCap, existing.status),
     dextoolsUrl: winner.dextoolsUrl || dextoolsUrl(winner.pairAddress),
     dexscreenerUrl: `https://dexscreener.com/ethereum/${token}`,
   });
@@ -557,7 +550,7 @@ async function refreshMarketsNow(addresses, options = {}) {
         ? winner?.txnsTotal == null ? null : winner.txnsTotal
         : largestCount(indexedTotal, winner?.txns24h, existing.txns_total);
       if (!winner) {
-        const status = classify(null, previousPeak, threshold);
+        const status = classify(existing.market_cap, existing.status);
         updateTokenMarket(address, {
           pairAddress: existing.pair_address,
           dex: existing.dex,
@@ -596,7 +589,7 @@ async function refreshMarketsNow(addresses, options = {}) {
         txnsTotal,
         peakLiquidityUsd: peak,
         pairCreatedAt: winner.pairCreatedAt || existing.pair_created_at,
-        status: classify(liquidity, peak, threshold),
+        status: classify(winner.marketCap, existing.status),
         dextoolsUrl: winner.dextoolsUrl || dextoolsUrl(winner.pairAddress),
         dexscreenerUrl: `https://dexscreener.com/ethereum/${address}`,
       });

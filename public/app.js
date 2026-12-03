@@ -1006,6 +1006,7 @@ function viewTokens() {
       <input class="search" data-act="query" placeholder="Search name, symbol, address" value="${esc(state.query)}" />
       <label class="check"><input type="checkbox" data-act="paid-only" ${state.paidOnly ? "checked" : ""}/> Paid tokens</label>
       <label class="check table-check"><input type="checkbox" data-act="main-v4" ${state.mainV4 ? "checked" : ""}/> Show main pair in V4</label>
+      <span class="muted">Live $20K+ · Thin $3K–$20K · Rugged under $3K</span>
     </div>
     ${dataTable(
       [
@@ -1229,7 +1230,7 @@ function displayTokenRows() {
         address: token.address,
         symbol: token.symbol || "",
         name: token.name || "",
-        status: pair.status || token.status,
+        status: token.status || "unlisted",
         label: String(pair.label || "").toLowerCase(),
         dex: pair.dex || token.dex || "",
         quote: pair.quote_symbol || "",
