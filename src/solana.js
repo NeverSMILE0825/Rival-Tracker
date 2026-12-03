@@ -251,14 +251,171 @@ function rugsPool(tx, mint) {
   return mintsOf(tx).includes(mint);
 }
 
+function mintRaw(tx, owner, mint, side) {
+  const rows = tx?.meta?.[side] || [];
+  const keys = accountKeys(tx);
+  let seen = false;
+  let total = 0n;
+  for (const row of rows) {
+    if (row.mint !== mint) continue;
+    const holder = row.owner || keys[row.accountIndex] || "";
+    if (holder !== owner) continue;
+    seen = true;
+    try {
+      total += BigInt(row.uiTokenAmount?.amount || "0");
+    } catch {
+      /* skip a malformed token amount */
+    }
+  }
+  return seen ? total : null;
+}
+
+function devSoldOut(tx, dev, mint) {
+  if (!tx || createsMint(tx, mint)) return false;
+  const logs = tx?.meta?.logMessages || [];
+  if (logs.some((line) => /Instruction: Migrate\b/.test(line))) return false;
+  if (!logs.some((line) => /Instruction: (?:Sell(?:V2)?|PumpSwapSell)\b/.test(line))) return false;
+  const before = mintRaw(tx, dev, mint, "preTokenBalances");
+  const after = mintRaw(tx, dev, mint, "postTokenBalances");
+  return before != null && before > 0n && (after == null || after === 0n);
+}
+
+const pendingExit = new Map();
+let rugSweep = null;
+
+function saveExit(token, exit) {
+  const fresh = exit.blockTime > 0 && nowSec() - exit.blockTime <= 15 * 60;
+  const alerted = exit.pool && fresh ? 0 : 1;
+  const saved = saveSolRugBalance(token.address, exit.sol, exit.signature, exit.blockTime, alerted);
+  if (saved) {
+    pendingExit.delete(token.address);
+    console.log("solana pnl", token.symbol || token.address.slice(0, 6), exit.pool ? "pool" : "sold");
+  }
+  return saved;
+}
+
+function rememberExit(token, exit) {
+  const previous = pendingExit.get(token.address);
+  if (previous && previous.blockTime > exit.blockTime) return;
+  if (previous && previous.blockTime === exit.blockTime && previous.pool && !exit.pool) return;
+  pendingExit.set(token.address, exit);
+  if (exit.pool || token.status === "rugged") saveExit(token, exit);
+}
+
 function applyTxBalances(tx, dev, signature, blockTime) {
   const sol = postLamports(tx, dev);
   if (!sol) return;
-  const fresh = blockTime > 0 && nowSec() - blockTime <= 15 * 60;
   const tracked = listSolBalanceTargets().filter((token) => token.dev === dev);
   for (const token of tracked) {
     if (createsMint(tx, token.address)) saveSolLaunchBalance(token.address, sol, signature);
-    if (rugsPool(tx, token.address)) saveSolRugBalance(token.address, sol, signature, blockTime, fresh ? 0 : 1);
+    const pool = rugsPool(tx, token.address);
+    const sold = devSoldOut(tx, dev, token.address);
+    if (!pool && !sold) continue;
+    rememberExit(token, { sol, signature, blockTime: blockTime || 0, pool });
+  }
+}
+
+async function findDevExit(token) {
+  const cached = pendingExit.get(token.address);
+  if (cached) return cached;
+  let before = "";
+  for (let page = 0; page < 8; page += 1) {
+    const signatures = await rpc("getSignaturesForAddress", [
+      token.dev,
+      { limit: 25, before: before || undefined, commitment: "confirmed" },
+    ]);
+    if (!Array.isArray(signatures) || !signatures.length) return null;
+    for (const row of signatures) {
+      if (row.err) continue;
+      if (token.created_at && row.blockTime && row.blockTime < token.created_at - 30) return null;
+      const tx = await readTx(row.signature).catch(() => null);
+      if (!tx) continue;
+      const sol = postLamports(tx, token.dev);
+      if (!sol) continue;
+      const pool = rugsPool(tx, token.address);
+      if (!pool && !devSoldOut(tx, token.dev, token.address)) continue;
+      return { sol, signature: row.signature, blockTime: row.blockTime || 0, pool };
+    }
+    const oldest = signatures[signatures.length - 1];
+    if (token.created_at && oldest.blockTime && oldest.blockTime < token.created_at - 30) return null;
+    before = oldest.signature;
+  }
+  return null;
+}
+
+async function captureRuggedNow(address) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const token = listSolBalanceTargets().find((item) => item.address === address);
+    if (!token || token.rug_lamports || token.status !== "rugged" || !token.dev) return;
+    try {
+      const exit = await findDevExit(token);
+      if (exit) {
+        saveExit(token, exit);
+        return;
+      }
+    } catch (error) {
+      console.error("solana rug balance", error.message);
+    }
+    if (nowSec() - (Number(token.created_at) || 0) > 30 * 60) return;
+    await sleep(1000);
+  }
+}
+
+async function sweepDevExits(dev, tokens) {
+  const open = new Map(tokens.filter((token) => token.status === "rugged" && !token.rug_lamports).map((token) => [token.address, token]));
+  if (!open.size) return;
+  const floor = Math.min(...[...open.values()].map((token) => Number(token.created_at) || 0)) - 60;
+  let before = "";
+  for (let page = 0; page < 6 && open.size; page += 1) {
+    const signatures = await rpc("getSignaturesForAddress", [
+      dev,
+      { limit: 1000, before: before || undefined, commitment: "confirmed" },
+    ]);
+    if (!Array.isArray(signatures) || !signatures.length) break;
+    const relevant = [];
+    let passed = false;
+    for (const row of signatures) {
+      if (row.blockTime && row.blockTime < floor) {
+        passed = true;
+        break;
+      }
+      if (!row.err) relevant.push(row);
+    }
+    for (let index = 0; index < relevant.length && open.size; index += 4) {
+      const batch = relevant.slice(index, index + 4);
+      const txs = await Promise.all(batch.map(async (row) => [row, await readTx(row.signature).catch(() => null)]));
+      for (const [row, tx] of txs) {
+        if (!tx || !open.size) continue;
+        const sol = postLamports(tx, dev);
+        if (!sol) continue;
+        for (const token of [...open.values()]) {
+          if (row.blockTime && token.created_at && row.blockTime < token.created_at - 30) continue;
+          const pool = rugsPool(tx, token.address);
+          if (!pool && !devSoldOut(tx, dev, token.address)) continue;
+          saveExit(token, { sol, signature: row.signature, blockTime: row.blockTime || 0, pool });
+          open.delete(token.address);
+        }
+      }
+    }
+    if (passed) break;
+    before = signatures[signatures.length - 1].signature;
+  }
+}
+
+async function sweepMissingRugged() {
+  const missing = listSolBalanceTargets().filter((token) => token.status === "rugged" && !token.rug_lamports && token.dev);
+  const byDev = new Map();
+  for (const token of missing) {
+    const list = byDev.get(token.dev) || [];
+    list.push(token);
+    byDev.set(token.dev, list);
+  }
+  for (const [dev, tokens] of byDev) {
+    try {
+      await sweepDevExits(dev, tokens);
+    } catch (error) {
+      console.error("solana rug balance", error.message);
+    }
   }
 }
 
@@ -310,7 +467,7 @@ async function fillMarket(address) {
   const website = (info.websites || [])[0]?.url || "";
   const txns = pair.txns?.h24 || {};
   const marketCap = Number(pair.marketCap) > 0 ? Number(pair.marketCap) : Number(pair.fdv);
-  updateSolMarket(address, {
+  const changed = updateSolMarket(address, {
     name: pair.baseToken?.name || "",
     symbol: pair.baseToken?.symbol || "",
     dex: pair.dexId || "",
@@ -325,6 +482,14 @@ async function fillMarket(address) {
     website,
     twitter,
   });
+  const cached = pendingExit.get(address);
+  if (cached || changed?.becameRugged) {
+    const token = listSolBalanceTargets().find((item) => item.address === address);
+    if (token && !token.rug_lamports && token.status === "rugged") {
+      if (cached) saveExit(token, cached);
+      else await captureRuggedNow(address);
+    }
+  }
 }
 
 const alerting = new Set();
@@ -833,6 +998,9 @@ async function runSolWatch() {
   const marketLoop = async () => {
     while (true) {
       try {
+        if (!rugSweep) rugSweep = sweepMissingRugged().finally(() => {
+          rugSweep = null;
+        });
         const mints = listRecentSolMints(nowSec() - 6 * 3600).slice(0, 20);
         for (const mint of mints) {
           await fillMarket(mint);

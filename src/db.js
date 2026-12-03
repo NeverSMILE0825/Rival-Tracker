@@ -2670,7 +2670,7 @@ export function listSolBandAlerts() {
   return db
     .prepare(
       `SELECT t.address, t.symbol, t.name, t.market_cap, t.liquidity_usd, t.price_change_24h, t.image_url,
-              t.website, t.twitter, t.launch_lamports, t.created_at, t.thin_at, t.thin_alerted,
+              t.website, t.twitter, t.launch_lamports, t.rug_lamports, t.created_at, t.thin_at, t.thin_alerted,
               t.cap_rug_at, t.cap_rug_alerted, r.label AS rival
        FROM sol_tokens t
        JOIN sol_rivals r ON r.id = t.rival_id
@@ -2739,7 +2739,7 @@ export function listSolBalanceTargets() {
   return db
     .prepare(
       `SELECT t.address, t.dev, t.created_at, t.launch_lamports, t.rug_lamports, t.rug_tx, t.rug_alerted, t.rug_at,
-              t.symbol, t.name, t.market_cap, t.liquidity_usd, t.price_change_24h, t.image_url,
+              t.symbol, t.name, t.status, t.market_cap, t.liquidity_usd, t.price_change_24h, t.image_url,
               t.website, t.twitter, t.pair_address, r.label AS rival
        FROM sol_tokens t
        JOIN sol_rivals r ON r.id = t.rival_id

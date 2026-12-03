@@ -317,6 +317,8 @@ export async function notifySolStatus(token, band) {
     title: band === "thin" ? "THIN" : "RUGGED",
     detail: band === "thin" ? "Market cap under $20K" : "Market cap under $3K",
     note: "Solana",
+    sol: band === "rugged" && token.rug_lamports ? `${exactSol(token.rug_lamports)} after rug` : "",
+    pnl: band === "rugged" ? solPnl(token.launch_lamports, token.rug_lamports) : "",
     symbol: token.symbol,
     name: token.name,
     market: {
