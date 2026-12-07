@@ -133,7 +133,7 @@ async function explorerGet(params) {
   throw lastError || new Error("Explorer request failed");
 }
 
-export async function normalTxs(address, startBlock, page, offset = 100, endBlock = 99999999) {
+export async function normalTxs(address, startBlock, page, offset = 100, endBlock = 99999999, sort = "asc") {
   return explorerGet({
     module: "account",
     action: "txlist",
@@ -142,7 +142,7 @@ export async function normalTxs(address, startBlock, page, offset = 100, endBloc
     endblock: String(endBlock),
     page: String(page),
     offset: String(offset),
-    sort: "asc",
+    sort: sort === "desc" ? "desc" : "asc",
   });
 }
 

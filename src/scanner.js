@@ -1153,7 +1153,13 @@ function selectDeployerTxs(outgoing) {
 
 async function loadDeployerTxs(address) {
   const rows = await normalTxs(address, 0, 1, WALLET_TX_LIMIT);
-  return { rows, truncated: rows.length >= WALLET_TX_LIMIT };
+  if (rows.length < WALLET_TX_LIMIT) return { rows, truncated: false };
+  const newest = await normalTxs(address, 0, 1, WALLET_TX_LIMIT, 99999999, "desc");
+  const seen = new Set(rows.map((tx) => tx.hash));
+  for (const tx of newest) {
+    if (!seen.has(tx.hash)) rows.push(tx);
+  }
+  return { rows, truncated: true };
 }
 
 function forwardOnce(address, outgoing, fundings, settings) {

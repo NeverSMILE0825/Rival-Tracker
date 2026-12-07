@@ -223,6 +223,9 @@ const DEFAULTS = {
   paidBaseline: "",
   liveSeenBlock: "",
   launchSeenBlock: "",
+  launchGapFrom: "",
+  launchGapTo: "",
+  launchAuditedBlock: "",
   fastMode: "1",
   fastSince: "",
   buyerSeenBlock: "",
@@ -1312,7 +1315,7 @@ export function listLaunchWatchers() {
        FROM deployers d
        JOIN fundings f ON f.deployer = d.address
        JOIN competitors c ON c.id = f.competitor_id AND c.enabled = 1
-       WHERE d.status IN ('waiting', 'queued', 'launched')
+       WHERE d.status IN ('waiting', 'queued', 'launched', 'drained')
        GROUP BY d.address`,
     )
     .all();

@@ -136,7 +136,7 @@ async function considerPool(pool, createdAt, siblings = []) {
   const address = token.address.toLowerCase();
   if (hasEvent("launch", address)) return "skip";
   const related = await relateToken(address);
-  if (!related) return "retry";
+  if (!related) return createdAt && nowSec() - createdAt > 15 * 60 ? "skip" : "retry";
   if (isV4Pool(pool)) {
     const gate = await Promise.race([
       mainV4Gate(pool, address, createdAt, siblings),
@@ -180,7 +180,12 @@ async function considerPool(pool, createdAt, siblings = []) {
   const detectedAt = nowSec();
   const eventAt = Number(stored?.created_at) || launchedAt;
   if (eventAt && detectedAt - eventAt > 15 * 60) {
-    console.error("fast launch already old", token.symbol, address, `${detectedAt - eventAt}s`);
+    if (claimEvent({
+      kind: "launch",
+      competitorId: related.competitorId,
+      address,
+      message: `${token.symbol} launched · ${related.rival}`,
+    })) console.error("fast launch saved quiet", token.symbol, address, `${detectedAt - eventAt}s`);
     return "skip";
   }
   if (!claimEvent({
@@ -241,7 +246,7 @@ async function pollLivePairs() {
     const id = String(pool.address || "").toLowerCase();
     if (!id || seenPools.has(id)) continue;
     const createdAt = Math.floor(Date.parse(pool.creationTime || "") / 1000);
-    if (!createdAt || createdAt + 30 < since || nowSec() - createdAt > 15 * 60) {
+    if (!createdAt || createdAt + 30 < since) {
       seenPools.add(id);
       continue;
     }
