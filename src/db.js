@@ -1234,7 +1234,14 @@ db.prepare(
    FROM tokens
    WHERE gmgn_checked_at IS NOT NULL
      AND (IFNULL(gmgn_stage, '') != '' OR IFNULL(gmgn_launchpad, '') != '' OR IFNULL(gmgn_safety, '') != '')
-     AND address NOT IN (SELECT token_address FROM token_gmgn_activity)`,
+     AND address NOT IN (SELECT token_address FROM token_gmgn_activity)
+     AND ${rivalDeployerSql()}`,
+).run();
+db.prepare(
+  `UPDATE token_gmgn_activity
+   SET alerted = 1
+   WHERE alerted = 0
+     AND token_address NOT IN (SELECT address FROM tokens WHERE ${rivalDeployerSql()})`,
 ).run();
 
 export function resetCursor(id) {
@@ -1784,6 +1791,25 @@ export function claimIncomeLine(address, previous, next) {
   return Number(result.changes) > 0;
 }
 
+function rivalDeployerSql(alias = "") {
+  const column = alias ? `${alias}.deployer` : "deployer";
+  return `(
+    ${column} IN (SELECT address FROM competitors WHERE enabled = 1)
+    OR ${column} IN (
+      SELECT d.address FROM deployers d
+      JOIN fundings f ON f.deployer = d.address
+      JOIN competitors c ON c.id = f.competitor_id AND c.enabled = 1
+      WHERE d.status != 'ignored'
+    )
+  )`;
+}
+
+function isRivalToken(address) {
+  return Boolean(
+    db.prepare(`SELECT 1 AS ok FROM tokens WHERE address = ? AND ${rivalDeployerSql()} LIMIT 1`).get(String(address || "").toLowerCase()),
+  );
+}
+
 export function listTokensForGmgn(limit = 4) {
   const now = nowSec();
   const fresh = now - 30 * 60;
@@ -1791,11 +1817,14 @@ export function listTokensForGmgn(limit = 4) {
   return db
     .prepare(
       `SELECT address, created_at, gmgn_stage, gmgn_checked_at FROM tokens
-       WHERE gmgn_checked_at IS NULL
-          OR (COALESCE(created_at, 0) >= ? AND gmgn_checked_at < ?)
-          OR (gmgn_stage IN ('new', 'bonding') AND gmgn_checked_at < ?)
-          OR (COALESCE(created_at, 0) >= ? AND gmgn_checked_at < ?)
-          OR gmgn_checked_at < ?
+       WHERE ${rivalDeployerSql()}
+         AND (
+           gmgn_checked_at IS NULL
+           OR (COALESCE(created_at, 0) >= ? AND gmgn_checked_at < ?)
+           OR (gmgn_stage IN ('new', 'bonding') AND gmgn_checked_at < ?)
+           OR (COALESCE(created_at, 0) >= ? AND gmgn_checked_at < ?)
+           OR gmgn_checked_at < ?
+         )
        ORDER BY CASE
                   WHEN COALESCE(created_at, 0) >= ? OR gmgn_stage IN ('new', 'bonding') THEN 0
                   WHEN gmgn_checked_at IS NULL THEN 1
@@ -1815,7 +1844,7 @@ export function saveTokenGmgn(address, fields) {
        FROM tokens WHERE address = ?`,
     )
     .get(key);
-  if (!current) return;
+  if (!current || !isRivalToken(key)) return;
   const progress = Number(fields.progress);
   const stage = fields.stage || "";
   const launchpad = fields.launchpad || "";
@@ -1866,6 +1895,7 @@ export function listPendingGmgnAlerts() {
        FROM token_gmgn_activity a
        JOIN tokens t ON t.address = a.token_address
        WHERE a.alerted = 0
+         AND ${rivalDeployerSql("t")}
        ORDER BY a.id ASC
        LIMIT 5`,
     )

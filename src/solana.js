@@ -612,7 +612,7 @@ async function backfill(rival) {
 
 async function activityFor(rival) {
   const value = await gmgnEvaluate(`(async () => {
-    const response = await fetch("/vas/api/v1/wallet_activity/sol?wallet=${rival.address}&limit=20", {
+    const response = await fetch("/vas/api/v1/wallet_activity/sol?wallet=${rival.address}&limit=20&type=launch", {
       credentials: "include",
       headers: { accept: "application/json" }
     });
@@ -621,6 +621,7 @@ async function activityFor(rival) {
     const rows = json.data && json.data.activities || [];
     const mints = [];
     for (const row of rows) {
+      if (row.event_type !== "launch") continue;
       const mint = row.token && row.token.address;
       if (mint && !mints.includes(mint)) mints.push(mint);
     }
