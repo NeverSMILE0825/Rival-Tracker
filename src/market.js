@@ -474,7 +474,7 @@ export function startLiveMarkets() {
   };
   run(
     "live markets",
-    () => listTokenAddresses("WHERE created_at >= ? ORDER BY created_at DESC LIMIT 30", [nowSec() - 6 * 3600]),
+    () => listTokenAddresses("WHERE created_at >= ? ORDER BY created_at DESC LIMIT 30", [nowSec() - 4 * 86400]),
     8000,
     { transfers: false },
   ).then(() => {

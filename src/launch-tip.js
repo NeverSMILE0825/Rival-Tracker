@@ -1,6 +1,6 @@
 import { parentPort } from "node:worker_threads";
 import { codeAt, liveGetBlock, liveHeadBlock, liveReceipts, mintedTokens, readTokenMeta } from "./chain.js";
-import { claimEvent, getSettings, getToken, listCompetitors, listLaunchWatchers, recordFunding, saveSettings, setTokenLaunch, tokenExists, upsertToken } from "./db.js";
+import { claimEvent, getSettings, getToken, hasEvent, listCompetitors, listLaunchWatchers, recordFunding, saveSettings, setTokenLaunch, tokenExists, upsertToken } from "./db.js";
 import { lookupLaunch } from "./launch.js";
 import { watchNarrative } from "./narrative.js";
 import { notifyLaunch } from "./telegram.js";
@@ -164,24 +164,28 @@ async function inspectLaunchCandidates(jobs) {
       while (cursor < checks.length) {
         const check = checks[cursor];
         cursor += 1;
-        let prior = "0x";
         try {
-          prior = await codeAt(check.address, check.job.blockNumber - 1);
+          let prior = "0x";
+          try {
+            prior = await codeAt(check.address, check.job.blockNumber - 1);
+          } catch (error) {
+            console.error("launch code", error.message);
+            continue;
+          }
+          if (prior && prior !== "0x") continue;
+          const meta = await readTokenMeta(check.address);
+          if (!meta) continue;
+          publishChainLaunch({
+            address: check.address,
+            meta,
+            watcher: check.job.watcher,
+            timestamp: check.job.timestamp,
+            blockNumber: check.job.blockNumber,
+            hash: check.job.hash,
+          });
         } catch (error) {
-          console.error("launch code", error.message);
-          continue;
+          console.error("launch tip", check.address, error.message);
         }
-        if (prior && prior !== "0x") continue;
-        const meta = await readTokenMeta(check.address);
-        if (!meta) continue;
-        publishChainLaunch({
-          address: check.address,
-          meta,
-          watcher: check.job.watcher,
-          timestamp: check.job.timestamp,
-          blockNumber: check.job.blockNumber,
-          hash: check.job.hash,
-        });
       }
     }));
   }

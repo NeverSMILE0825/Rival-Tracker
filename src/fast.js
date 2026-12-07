@@ -1,7 +1,7 @@
 import https from "node:https";
 import { Worker } from "node:worker_threads";
 import { inDetectLane, transactionLaunch } from "./chain.js";
-import { claimEvent, getSettings, getToken, saveSettings, setTokenLaunch, tokenExists, upsertToken } from "./db.js";
+import { claimEvent, getSettings, getToken, hasEvent, saveSettings, setTokenLaunch, tokenExists, upsertToken } from "./db.js";
 import { lookupLaunch } from "./launch.js";
 import { relateToken } from "./relate.js";
 import { watchNarrative } from "./narrative.js";
