@@ -818,6 +818,10 @@ async function watchFunder(rival) {
       finished = true;
       break;
     }
+    if (before && signatures[0].signature === before) {
+      finished = true;
+      break;
+    }
     if (!newest) newest = signatures[0].signature;
     for (const row of signatures) {
       if (cursor && row.signature === cursor) {
@@ -832,7 +836,8 @@ async function watchFunder(rival) {
     }
     if (finished) break;
     before = signatures[signatures.length - 1].signature;
-    if (signatures.length < 100) {
+    const oldest = Number(signatures[signatures.length - 1].blockTime) || 0;
+    if (!cursor && oldest && oldest < floor) {
       finished = true;
       break;
     }
@@ -841,6 +846,7 @@ async function watchFunder(rival) {
   const reserved = reservedWallets(rivals);
   for (const row of fresh) {
     const tx = await readTx(row.signature).catch(() => null);
+    await sleep(40);
     if (!tx) continue;
     for (const dest of solRecipients(tx, funder)) {
       if (reserved.has(dest)) continue;
