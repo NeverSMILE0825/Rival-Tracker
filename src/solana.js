@@ -800,25 +800,29 @@ async function backfillDev(rival, address) {
   }
 }
 
-async function signaturePage(address, before) {
+async function signaturePage(address, before, want = 100) {
+  let best = [];
   let lastError = null;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  let sawSuccess = false;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
       const signatures = await rpc("getSignaturesForAddress", [
         address,
         { limit: 100, before: before || undefined, commitment: "confirmed" },
       ]);
-      if (Array.isArray(signatures) && signatures.length) return signatures;
       if (Array.isArray(signatures)) {
-        await sleep(500);
-        continue;
+        sawSuccess = true;
+        if (signatures.length > best.length) best = signatures;
+        if (best.length >= want) return best;
+        if (best.length > 1 && attempt >= 1) return best;
       }
     } catch (error) {
       lastError = error;
-      await sleep(500 * (attempt + 1));
     }
+    if (attempt < 3) await sleep(700 * (attempt + 1));
   }
-  if (lastError) throw lastError;
+  if (best.length) return best;
+  if (!sawSuccess && lastError) throw lastError;
   return [];
 }
 
@@ -850,8 +854,9 @@ async function watchFunder(rival) {
   const reserved = reservedWallets(listSolRivals());
   let cursor = String(rival.funder_cursor || "");
   let scan = String(rival.funder_before || "");
+  let empty = Number(rival.funder_empty) || 0;
   if (cursor) {
-    const tip = await signaturePage(funder, "");
+    const tip = await signaturePage(funder, "", 15);
     const pending = [];
     for (const row of tip) {
       if (row.signature === cursor) break;
@@ -860,13 +865,19 @@ async function watchFunder(rival) {
     pending.reverse();
     const read = await readFundingRows(rival, funder, pending, reserved);
     if (read > 0) cursor = read === pending.length && tip[0] ? tip[0].signature : pending[read - 1].signature;
-    setSolFunderProgress(rival.id, cursor, scan);
+    setSolFunderProgress(rival.id, cursor, scan, empty);
   }
   if (scan === "done") return;
-  const page = await signaturePage(funder, scan);
+  const page = await signaturePage(funder, scan, 100);
   if (!page.length || (scan && page[0].signature === scan)) {
-    setSolFunderProgress(rival.id, cursor, "done");
-    console.log("solana funder", rival.label, "history caught up");
+    empty += 1;
+    if (empty >= 3) {
+      setSolFunderProgress(rival.id, cursor, "done", 0);
+      console.log("solana funder", rival.label, "history caught up");
+    } else {
+      setSolFunderProgress(rival.id, cursor, scan, empty);
+      console.log("solana funder", rival.label, "history retry", empty);
+    }
     return;
   }
   if (!cursor && !scan) cursor = page[0].signature;
@@ -887,9 +898,9 @@ async function watchFunder(rival) {
     console.log("solana funder", rival.label, "history caught up");
   } else {
     scan = pending[pending.length - 1].signature;
-    console.log("solana funder", rival.label, "history", pending.length);
+    console.log("solana funder", rival.label, "history", pending.length, "of", page.length);
   }
-  setSolFunderProgress(rival.id, cursor, scan);
+  setSolFunderProgress(rival.id, cursor, scan, 0);
 }
 
 async function watchDev(dev) {
