@@ -802,28 +802,21 @@ async function backfillDev(rival, address) {
 
 async function signaturePage(address, before, want = 100) {
   let best = [];
-  let lastError = null;
-  let sawSuccess = false;
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
       const signatures = await rpc("getSignaturesForAddress", [
         address,
         { limit: 100, before: before || undefined, commitment: "confirmed" },
       ]);
-      if (Array.isArray(signatures)) {
-        sawSuccess = true;
-        if (signatures.length > best.length) best = signatures;
-        if (best.length >= want) return best;
-        if (best.length > 1 && attempt >= 1) return best;
-      }
+      if (Array.isArray(signatures) && signatures.length > best.length) best = signatures;
+      if (best.length >= want || best.length > 1) return best;
     } catch (error) {
-      lastError = error;
+      if (best.length) return best;
+      throw error;
     }
-    if (attempt < 3) await sleep(700 * (attempt + 1));
+    if (attempt < 3) await sleep(400 * (attempt + 1));
   }
-  if (best.length) return best;
-  if (!sawSuccess && lastError) throw lastError;
-  return [];
+  return best;
 }
 
 async function noteFundingTx(rival, funder, row, reserved) {
