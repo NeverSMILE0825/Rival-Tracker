@@ -40,6 +40,8 @@ const SOL_MINT = "So11111111111111111111111111111111111111112";
 const SEEDS = [
   { address: "FcSCwPNo9jEi6T2hpJyS6Qyf7gnbCQBMRp9j4EQq4G58", label: "Pain", color: "#ffb020" },
   { address: "ZXezTa6K1KEtbZwodqu6ScPWraVVdu1Y1AjotR5se5p", label: "Hunter", color: "#8eb6ff" },
+  { address: "FPjaxwXXxVg961ryDnMwa7Swxn96EgV6PDqKPjHSyANv", label: "Bahu", color: "#c9a6ff" },
+  { address: "EGGuvXireJ5CVbpBpkAFNFeo3x9yBG16P6ztQGcrYP9n", label: "Cacao", color: "#79e3d6" },
 ];
 const FEEDS = [
   "https://api.dexscreener.com/token-profiles/latest/v1",
