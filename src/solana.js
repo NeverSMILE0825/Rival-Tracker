@@ -34,7 +34,7 @@ import {
   saveSolToken,
   setSolCursor,
   setSolDevCursor,
-  setSolFunderCursor,
+  setSolFunderProgress,
   solPaidBaseline,
   solSnapshot,
   updateSolMarket,
@@ -241,6 +241,7 @@ async function creatorRows(mints) {
 
 const MIN_FUND_LAMPORTS = 1_000_000;
 const FUND_LOOKBACK_SEC = 36 * 3600;
+const FUND_DISCOVER_SEC = 30 * 24 * 3600;
 const SKIP_ACCOUNTS = new Set([
   "11111111111111111111111111111111",
   "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
@@ -799,64 +800,96 @@ async function backfillDev(rival, address) {
   }
 }
 
+async function signaturePage(address, before) {
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const signatures = await rpc("getSignaturesForAddress", [
+        address,
+        { limit: 100, before: before || undefined, commitment: "confirmed" },
+      ]);
+      if (Array.isArray(signatures) && signatures.length) return signatures;
+      if (Array.isArray(signatures)) {
+        await sleep(500);
+        continue;
+      }
+    } catch (error) {
+      lastError = error;
+      await sleep(500 * (attempt + 1));
+    }
+  }
+  if (lastError) throw lastError;
+  return [];
+}
+
+async function noteFundingTx(rival, funder, row, reserved) {
+  const tx = await readTx(row.signature).catch(() => null);
+  await sleep(40);
+  if (!tx) return;
+  for (const dest of solRecipients(tx, funder)) {
+    if (reserved.has(dest)) continue;
+    const saved = saveSolDev(rival.id, dest, "funded");
+    rememberDev(dest, rival.id);
+    if (saved.created) console.log("solana dev", rival.label, dest);
+  }
+}
+
+async function readFundingRows(rival, funder, rows, reserved) {
+  let read = 0;
+  for (const row of rows) {
+    if (read >= 25) break;
+    if (!row.err) await noteFundingTx(rival, funder, row, reserved);
+    read += 1;
+  }
+  return read;
+}
+
 async function watchFunder(rival) {
   const funder = String(rival.funder || "").trim();
   if (!funder || !rival.enabled) return;
-  const rivals = listSolRivals();
-  const cursor = String(rival.funder_cursor || "");
-  const floor = nowSec() - FUND_LOOKBACK_SEC;
-  let before = "";
-  let newest = "";
-  const fresh = [];
-  let finished = false;
-  for (let page = 0; page < (cursor ? 4 : 8); page += 1) {
-    const signatures = await rpc("getSignaturesForAddress", [
-      funder,
-      { limit: 100, before: before || undefined, commitment: "confirmed" },
-    ]);
-    if (!Array.isArray(signatures) || !signatures.length) {
-      finished = true;
-      break;
+  const reserved = reservedWallets(listSolRivals());
+  let cursor = String(rival.funder_cursor || "");
+  let scan = String(rival.funder_before || "");
+  if (cursor) {
+    const tip = await signaturePage(funder, "");
+    const pending = [];
+    for (const row of tip) {
+      if (row.signature === cursor) break;
+      pending.push(row);
     }
-    if (before && signatures[0].signature === before) {
-      finished = true;
-      break;
-    }
-    if (!newest) newest = signatures[0].signature;
-    for (const row of signatures) {
-      if (cursor && row.signature === cursor) {
-        finished = true;
-        break;
-      }
-      if (!cursor && row.blockTime && row.blockTime < floor) {
-        finished = true;
-        break;
-      }
-      if (!row.err) fresh.push(row);
-    }
-    if (finished) break;
-    before = signatures[signatures.length - 1].signature;
-    const oldest = Number(signatures[signatures.length - 1].blockTime) || 0;
-    if (!cursor && oldest && oldest < floor) {
-      finished = true;
-      break;
-    }
+    pending.reverse();
+    const read = await readFundingRows(rival, funder, pending, reserved);
+    if (read > 0) cursor = read === pending.length && tip[0] ? tip[0].signature : pending[read - 1].signature;
+    setSolFunderProgress(rival.id, cursor, scan);
   }
-  fresh.reverse();
-  const reserved = reservedWallets(rivals);
-  for (const row of fresh) {
-    const tx = await readTx(row.signature).catch(() => null);
-    await sleep(40);
-    if (!tx) continue;
-    for (const dest of solRecipients(tx, funder)) {
-      if (reserved.has(dest)) continue;
-      const saved = saveSolDev(rival.id, dest, "funded");
-      rememberDev(dest, rival.id);
-      if (saved.created) console.log("solana dev", rival.label, dest);
-    }
+  if (scan === "done") return;
+  const page = await signaturePage(funder, scan);
+  if (!page.length || (scan && page[0].signature === scan)) {
+    setSolFunderProgress(rival.id, cursor, "done");
+    console.log("solana funder", rival.label, "history caught up");
+    return;
   }
-  if (newest) setSolFunderCursor(rival.id, newest);
-  if (!cursor) console.log("solana funder", rival.label, fresh.length, "txs");
+  if (!cursor && !scan) cursor = page[0].signature;
+  const floor = nowSec() - FUND_DISCOVER_SEC;
+  const pending = [];
+  let exhausted = false;
+  for (const row of page) {
+    if (row.blockTime && row.blockTime < floor) {
+      exhausted = true;
+      break;
+    }
+    pending.push(row);
+    if (pending.length >= 25) break;
+  }
+  await readFundingRows(rival, funder, pending, reserved);
+  if (exhausted || !pending.length) {
+    scan = "done";
+    console.log("solana funder", rival.label, "history caught up");
+  } else {
+    scan = pending[pending.length - 1].signature;
+    console.log("solana funder", rival.label, "history", pending.length);
+  }
+  setSolFunderProgress(rival.id, cursor, scan);
 }
 
 async function watchDev(dev) {
@@ -1255,13 +1288,13 @@ async function runSolWatch() {
   const funderLoop = async () => {
     while (true) {
       const startedAt = Date.now();
-      try {
-        for (const rival of listSolRivals()) {
-          if (!rival.enabled || !rival.funder) continue;
+      for (const rival of listSolRivals()) {
+        if (!rival.enabled || !rival.funder) continue;
+        try {
           await watchFunder(rival);
+        } catch (error) {
+          console.error("solana funder", rival.label, error.message);
         }
-      } catch (error) {
-        console.error("solana funder", error.message);
       }
       await sleep(Math.max(500, 3000 - (Date.now() - startedAt)));
     }

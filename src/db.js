@@ -1216,6 +1216,7 @@ db.exec(`
 for (const column of [
   "funder TEXT NOT NULL DEFAULT ''",
   "funder_cursor TEXT NOT NULL DEFAULT ''",
+  "funder_before TEXT NOT NULL DEFAULT ''",
 ]) {
   try {
     db.exec(`ALTER TABLE sol_rivals ADD COLUMN ${column}`);
@@ -2617,7 +2618,7 @@ export function ensureSolRival({ address, label, color, funder }) {
   const nextFunder = String(funder || "").trim();
   if (existing) {
     if (nextFunder && existing.funder !== nextFunder) {
-      db.prepare("UPDATE sol_rivals SET funder = ?, funder_cursor = '', updated_at = ? WHERE id = ?").run(nextFunder, nowSec(), existing.id);
+      db.prepare("UPDATE sol_rivals SET funder = ?, funder_cursor = '', funder_before = '', updated_at = ? WHERE id = ?").run(nextFunder, nowSec(), existing.id);
       return getSolRival(existing.id);
     }
     return existing;
@@ -2650,7 +2651,7 @@ export function updateSolRival(id, fields) {
   }
   const funder = fields.funder != null ? String(fields.funder || "").trim() : current.funder || "";
   if (funder !== (current.funder || "")) {
-    db.prepare("UPDATE sol_rivals SET funder_cursor = '' WHERE id = ?").run(id);
+    db.prepare("UPDATE sol_rivals SET funder_cursor = '', funder_before = '' WHERE id = ?").run(id);
   }
   db.prepare(
     `UPDATE sol_rivals
@@ -2692,6 +2693,15 @@ export function markSolSeen(id) {
 
 export function setSolFunderCursor(id, signature) {
   db.prepare("UPDATE sol_rivals SET funder_cursor = ?, updated_at = ? WHERE id = ?").run(signature || "", nowSec(), id);
+}
+
+export function setSolFunderProgress(id, cursor, before) {
+  db.prepare("UPDATE sol_rivals SET funder_cursor = ?, funder_before = ?, updated_at = ? WHERE id = ?").run(
+    cursor || "",
+    before || "",
+    nowSec(),
+    id,
+  );
 }
 
 export function saveSolDev(rivalId, address, source = "funded") {
