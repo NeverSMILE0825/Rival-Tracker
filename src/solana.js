@@ -17,6 +17,7 @@ import {
   markSolPaidAlerted,
   markSolCapRugAlerted,
   markSolRugAlerted,
+  markKnownSolDevLaunches,
   markSolDevLaunched,
   markSolSeen,
   markSolThinAlerted,
@@ -84,6 +85,7 @@ function seedRivals() {
   for (const rival of listSolRivals()) {
     if (rival.address) saveSolDev(rival.id, rival.address, "dev");
   }
+  markKnownSolDevLaunches();
 }
 
 export function startSolWatch() {
@@ -290,8 +292,10 @@ function instructionLists(tx) {
 
 function solRecipients(tx, funder) {
   const found = new Set();
+  const programs = new Set();
   for (const list of instructionLists(tx)) {
     for (const ix of list) {
+      if (ix?.programId) programs.add(String(ix.programId));
       const program = String(ix?.program || "");
       const programId = String(ix?.programId || "");
       if (program !== "system" && programId !== "11111111111111111111111111111111") continue;
@@ -300,6 +304,20 @@ function solRecipients(tx, funder) {
       if (lamports < MIN_FUND_LAMPORTS || info.source !== funder) continue;
       const dest = ix?.parsed?.type === "createAccount" ? info.newAccount : info.destination;
       if (!dest || dest === funder || SKIP_ACCOUNTS.has(dest)) continue;
+      found.add(dest);
+    }
+  }
+  const keys = accountKeys(tx);
+  const index = keys.indexOf(funder);
+  const pre = tx?.meta?.preBalances || [];
+  const post = tx?.meta?.postBalances || [];
+  const spent = index >= 0 ? Number(pre[index]) - Number(post[index]) : 0;
+  if (spent > MIN_FUND_LAMPORTS) {
+    for (let i = 0; i < keys.length; i += 1) {
+      if (i === index) continue;
+      const gain = Number(post[i]) - Number(pre[i]);
+      const dest = keys[i];
+      if (gain < MIN_FUND_LAMPORTS || !dest || dest === funder || SKIP_ACCOUNTS.has(dest) || programs.has(dest)) continue;
       found.add(dest);
     }
   }
@@ -832,6 +850,7 @@ async function watchFunder(rival) {
     }
   }
   if (newest) setSolFunderCursor(rival.id, newest);
+  if (!cursor) console.log("solana funder", rival.label, fresh.length, "txs");
 }
 
 async function watchDev(dev) {

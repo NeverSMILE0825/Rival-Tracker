@@ -2709,6 +2709,17 @@ export function markSolDevLaunched(rivalId, address) {
   db.prepare("UPDATE sol_devs SET launched = 1 WHERE rival_id = ? AND address = ?").run(rivalId, address);
 }
 
+export function markKnownSolDevLaunches() {
+  db.prepare(
+    `UPDATE sol_devs SET launched = 1
+     WHERE launched = 0
+       AND EXISTS (
+         SELECT 1 FROM sol_tokens t
+         WHERE t.rival_id = sol_devs.rival_id AND t.dev = sol_devs.address
+       )`,
+  ).run();
+}
+
 export function listSolDevs() {
   return db.prepare("SELECT rival_id, address, found_at, source, launched, cursor_sig, seen_at FROM sol_devs ORDER BY found_at DESC").all();
 }
