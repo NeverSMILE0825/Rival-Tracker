@@ -976,13 +976,14 @@ function viewSolTokens() {
         ${chip("tokenStatus", "thin", `Thin ${counts.thin}`)}
         ${chip("tokenStatus", "rugged", `Rugged ${counts.rugged}`)}
         ${chip("tokenStatus", "unlisted", `No pool ${counts.unlisted}`)}
+        ${penaltyChip()}
       </div>
       <select class="search" data-act="sol-rival" style="width:180px">${solRivalOptions()}</select>
       <input class="search" data-act="query" placeholder="Search name, symbol, address" value="${esc(state.query)}" />
       <label class="check"><input type="checkbox" data-act="paid-only" ${state.paidOnly ? "checked" : ""}/> Paid tokens</label>
-      <span class="muted">Live $20K+ · Thin $3K–$20K · Rugged under $3K</span>
+      <span class="muted">${esc(tokenHint())}</span>
     </div>
-    ${dataTable(
+    ${state.tokenStatus === "penalty" ? penaltyView("solana") : dataTable(
       [
         { label: "Status", key: "status", type: "text", width: "6%" },
         { label: "Token", key: "symbol", type: "text", width: "11%" },
@@ -1086,15 +1087,16 @@ function viewTokens() {
         ${chip("tokenStatus", "thin", `Thin ${state.data.counts.thin}`)}
         ${chip("tokenStatus", "rugged", `Rugged ${state.data.counts.rugged}`)}
         ${chip("tokenStatus", "unlisted", `No pool ${state.data.counts.unlisted}`)}
+        ${penaltyChip()}
       </div>
       <select class="search" data-act="rival" style="width:180px">${rivalOptions()}</select>
       <button class="btn" data-act="token-chart">Time Chart</button>
       <input class="search" data-act="query" placeholder="Search name, symbol, address" value="${esc(state.query)}" />
       <label class="check"><input type="checkbox" data-act="paid-only" ${state.paidOnly ? "checked" : ""}/> Paid tokens</label>
       <label class="check table-check"><input type="checkbox" data-act="main-v4" ${state.mainV4 ? "checked" : ""}/> Show main pair in V4</label>
-      <span class="muted">Live $20K+ · Thin $3K–$20K · Rugged under $3K</span>
+      <span class="muted">${esc(tokenHint())}</span>
     </div>
-    ${dataTable(
+    ${state.tokenStatus === "penalty" ? penaltyView("ethereum") : dataTable(
       [
         { label: "Status", key: "status", type: "text", width: "7%" },
         { label: "Token", key: "symbol", type: "text", width: "6%" },
@@ -1550,6 +1552,78 @@ function resetPage() {
 
 function chip(key, value, label) {
   return `<button class="chip ${state[key] === value ? "on" : ""}" data-act="chip" data-key="${key}" data-value="${value}">${esc(label)}</button>`;
+}
+
+function penaltyChip() {
+  const chain = state.tokenChain === "sol" ? "solana" : "ethereum";
+  const count = (state.data?.penalties || []).filter((row) => row.chain === chain).length;
+  return chip("tokenStatus", "penalty", `Penalty ${count}`);
+}
+
+function tokenHint() {
+  if (state.tokenStatus === "penalty") {
+    return "Rejected or held Dexscreener info orders, on every token we can see. Paid and Seen (UTC+9) are the clocks. Dexscreener does not publish the cooldown.";
+  }
+  return "Live $20K+ · Thin $3K–$20K · Rugged under $3K";
+}
+
+function penaltyView(chain) {
+  const query = state.query.trim().toLowerCase();
+  const sort = state.sort.tokens || {};
+  const keys = ["symbol", "detected", "paid", "order_type", "status", "reason"];
+  const key = keys.includes(sort.key) ? sort.key : "detected";
+  const dir = sort.key === key && sort.dir === "asc" ? 1 : -1;
+  const rows = (state.data?.penalties || [])
+    .filter((row) => row.chain === chain)
+    .filter((row) => !query || `${row.symbol} ${row.name} ${row.address} ${row.reason}`.toLowerCase().includes(query))
+    .map((row) => ({
+      ...row,
+      detected: Number(row.detected_at) || 0,
+      paid: Number(row.paid_at) || 0,
+    }))
+    .sort((a, b) => {
+      const av = a[key];
+      const bv = b[key];
+      if (typeof av === "number" || typeof bv === "number") return ((Number(av) || 0) - (Number(bv) || 0)) * dir;
+      return String(av || "").localeCompare(String(bv || "")) * dir;
+    });
+  return dataTable(
+    [
+      { label: "Token", key: "symbol", type: "text", width: "16%" },
+      { label: `Seen (${zoneLabel()})`, key: "detected", type: "number", width: "13%" },
+      { label: `Paid (${zoneLabel()})`, key: "paid", type: "number", width: "13%" },
+      { label: "Order", key: "order_type", type: "text", width: "12%" },
+      { label: "State", key: "status", type: "text", width: "9%" },
+      { label: "Why", key: "reason", type: "text", width: "29%" },
+      { label: "Links", plain: true, width: "8%" },
+    ],
+    rows,
+    penaltyRow,
+    "No penalties in this view",
+    "Paid token-info orders that Dexscreener rejects or holds show up here, for every Ethereum and Solana token, not only rivals.",
+  );
+}
+
+function penaltyOrderLabel(type) {
+  if (type === "tokenProfile") return "Token info";
+  if (type === "communityTakeover") return "Takeover";
+  return type || "—";
+}
+
+function penaltyRow(row) {
+  const held = row.status === "on-hold";
+  const address = String(row.address || "");
+  const short = address.length > 12 ? `${address.slice(0, 6)}…${address.slice(-4)}` : address;
+  const href = `https://dexscreener.com/${row.chain}/${address}`;
+  return `<tr class="penalty-row">
+    <td class="token-cell"><b>${esc(row.symbol || "—")}</b><span class="token-name">${esc(row.name || short)}</span></td>
+    <td>${formatKst(row.detected_at)}</td>
+    <td>${row.paid_at ? formatKst(row.paid_at) : "—"}</td>
+    <td>${esc(penaltyOrderLabel(row.order_type))}</td>
+    <td><span class="pill ${held ? "thin" : "rugged"}">${held ? "On hold" : "Penalty"}</span></td>
+    <td class="penalty-why">${esc(row.reason || "")}</td>
+    <td class="links"><a class="link-pill" href="${esc(href)}" target="_blank" rel="noreferrer">Dex</a></td>
+  </tr>`;
 }
 
 function filteredWallets() {

@@ -1250,6 +1250,30 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_token_gmgn_activity_alerted ON token_gmgn_activity(alerted);
 `);
 
+db.exec(`
+  CREATE TABLE IF NOT EXISTS dex_penalties (
+    id INTEGER PRIMARY KEY,
+    chain TEXT NOT NULL,
+    address TEXT NOT NULL,
+    symbol TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    order_type TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT '',
+    paid_at INTEGER NOT NULL DEFAULT 0,
+    detected_at INTEGER NOT NULL,
+    cleared_at INTEGER,
+    reason TEXT NOT NULL DEFAULT '',
+    liquidity_usd REAL,
+    market_cap REAL,
+    pair_created_at INTEGER,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    alerted INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(chain, address, order_type, paid_at)
+  );
+  CREATE INDEX IF NOT EXISTS idx_dex_penalties_open ON dex_penalties(status, detected_at);
+  CREATE INDEX IF NOT EXISTS idx_dex_penalties_alerted ON dex_penalties(alerted);
+`);
+
 db.prepare(
   `INSERT INTO token_gmgn_activity(token_address, stage, launchpad, progress, safety, reason, detected_at, alerted)
    SELECT address, IFNULL(gmgn_stage, ''), IFNULL(gmgn_launchpad, ''), gmgn_progress, IFNULL(gmgn_safety, ''), IFNULL(gmgn_reason, ''), gmgn_checked_at, 1
@@ -2893,6 +2917,131 @@ export function listSolTokenMints() {
   return db.prepare("SELECT address FROM sol_tokens").all().map((row) => row.address);
 }
 
+const DEX_PENALTY_STATUSES = new Set(["rejected", "on-hold"]);
+
+export function noteDexPenalty(row) {
+  const chain = String(row.chain || "");
+  const address = chain === "ethereum" ? String(row.address || "").toLowerCase() : String(row.address || "");
+  const orderType = String(row.orderType || "");
+  const status = String(row.status || "");
+  const paidAt = Number(row.paidAt) || 0;
+  const now = nowSec();
+  const penalty = DEX_PENALTY_STATUSES.has(status);
+  const current = db
+    .prepare("SELECT id, status FROM dex_penalties WHERE chain = ? AND address = ? AND order_type = ? AND paid_at = ?")
+    .get(chain, address, orderType, paidAt);
+  if (!current) {
+    const fresh = penalty && paidAt > 0 && now - paidAt <= 30 * 60;
+    const info = db
+      .prepare(
+        `INSERT INTO dex_penalties(
+           chain, address, symbol, name, order_type, status, paid_at, detected_at, reason,
+           liquidity_usd, market_cap, pair_created_at, hidden, alerted
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        chain,
+        address,
+        String(row.symbol || ""),
+        String(row.name || ""),
+        orderType,
+        status,
+        paidAt,
+        now,
+        String(row.reason || ""),
+        row.liquidityUsd ?? null,
+        row.marketCap ?? null,
+        row.pairCreatedAt ?? null,
+        row.hidden ? 1 : 0,
+        fresh ? 0 : 1,
+      );
+    return { id: Number(info.lastInsertRowid), alert: fresh };
+  }
+  if (current.status === status) {
+    if (!penalty) db.prepare("UPDATE dex_penalties SET detected_at = ? WHERE id = ?").run(now, current.id);
+    return { id: current.id, alert: false };
+  }
+  const wasPenalty = DEX_PENALTY_STATUSES.has(current.status);
+  const became = penalty && !wasPenalty;
+  const cleared = !penalty && wasPenalty;
+  db.prepare(
+    `UPDATE dex_penalties
+     SET status = ?, symbol = ?, name = ?, reason = ?, liquidity_usd = ?, market_cap = ?, pair_created_at = ?,
+         hidden = ?, detected_at = ?, cleared_at = ?, alerted = CASE WHEN ? = 1 THEN 0 ELSE alerted END
+     WHERE id = ?`,
+  ).run(
+    status,
+    String(row.symbol || ""),
+    String(row.name || ""),
+    String(row.reason || ""),
+    row.liquidityUsd ?? null,
+    row.marketCap ?? null,
+    row.pairCreatedAt ?? null,
+    row.hidden ? 1 : 0,
+    now,
+    cleared ? now : null,
+    became ? 1 : 0,
+    current.id,
+  );
+  return { id: current.id, alert: became };
+}
+
+export function dexHasApprovedInfo(chain, address) {
+  const key = chain === "ethereum" ? String(address || "").toLowerCase() : String(address || "");
+  return Boolean(
+    db
+      .prepare(
+        `SELECT 1 AS ok FROM dex_penalties
+         WHERE chain = ? AND address = ? AND status = 'approved'
+           AND order_type IN ('tokenProfile', 'communityTakeover')
+         LIMIT 1`,
+      )
+      .get(chain, key),
+  );
+}
+
+export function listDexWatchAddresses(limit = 4) {
+  return db
+    .prepare(
+      `SELECT chain, address FROM dex_penalties
+       WHERE status IN ('processing', 'approved') AND detected_at < ?
+       ORDER BY detected_at ASC
+       LIMIT ?`,
+    )
+    .all(nowSec() - 120, limit);
+}
+
+export function listPendingDexPenalties() {
+  return db
+    .prepare(
+      `SELECT * FROM dex_penalties
+       WHERE alerted = 0 AND status IN ('rejected', 'on-hold') AND cleared_at IS NULL
+       ORDER BY id ASC LIMIT 3`,
+    )
+    .all();
+}
+
+export function claimDexPenalty(id) {
+  return db.prepare("UPDATE dex_penalties SET alerted = 1 WHERE id = ? AND alerted = 0").run(id).changes > 0;
+}
+
+export function releaseDexPenalty(id) {
+  db.prepare("UPDATE dex_penalties SET alerted = 0 WHERE id = ?").run(id);
+}
+
+export function listDexPenalties() {
+  return db
+    .prepare(
+      `SELECT id, chain, address, symbol, name, order_type, status, paid_at, detected_at, reason,
+              liquidity_usd, market_cap, hidden
+       FROM dex_penalties
+       WHERE status IN ('rejected', 'on-hold') AND cleared_at IS NULL
+       ORDER BY detected_at DESC
+       LIMIT 200`,
+    )
+    .all();
+}
+
 export function listRecentSolMints(since) {
   return db
     .prepare("SELECT address FROM sol_tokens WHERE COALESCE(created_at, 0) >= ? ORDER BY created_at DESC")
@@ -3087,6 +3236,7 @@ export function snapshot() {
     buyerTradeCount: Number(db.prepare("SELECT COUNT(*) AS n FROM buyer_trades").get().n),
     deployers,
     tokens,
+    penalties: listDexPenalties(),
     events,
     counts,
     settings: {

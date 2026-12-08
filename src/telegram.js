@@ -1578,6 +1578,32 @@ async function editTelegramPhoto(token, chatId, messageId, png, captionText, but
   }
 }
 
+export async function notifyPenalty(row) {
+  const settings = getSettings();
+  if (settings.telegramAlerts !== "1") return false;
+  const chain = row.chain === "solana" ? "solana" : "ethereum";
+  const symbol = esc(row.symbol || "Token");
+  const name = row.name ? ` · ${esc(row.name)}` : "";
+  const title = row.status === "on-hold" ? "ON HOLD" : "PENALTY";
+  const order = row.order_type === "communityTakeover" ? "Community takeover" : "Token info update";
+  const paid = row.paid_at ? `${formatKst(row.paid_at)} UTC+9` : "unknown";
+  const seen = row.detected_at ? `${formatKst(row.detected_at)} UTC+9` : "";
+  const url = `https://dexscreener.com/${chain}/${row.address}`;
+  const lines = [
+    `⛔ <b>${title}</b> · ${symbol}${name}`,
+    esc(order),
+    `Paid ${esc(paid)}`,
+    seen ? `Seen ${esc(seen)}` : "",
+    row.reason ? esc(row.reason) : "",
+    `<code>${esc(row.address)}</code>`,
+  ].filter(Boolean);
+  await sendTelegram(lines.join("\n"), {
+    bot: chain === "solana" ? "solana" : "activity",
+    buttons: { inline_keyboard: [[{ text: "Dexscreener", url }]] },
+  });
+  return true;
+}
+
 onTokenBanner((address) => {
   const key = String(address || "").toLowerCase();
   if (key && !bannerQueue.includes(key)) bannerQueue.push(key);

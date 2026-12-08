@@ -36,6 +36,7 @@ import { startBuyerWatch } from "./buyers.js";
 import { startFastWatch } from "./fast.js";
 import { startAthWatch, startGmgnWatch } from "./gmgn.js";
 import { startPaidWatch } from "./paid.js";
+import { startPenaltyWatch } from "./penalty.js";
 import { startSolWatch } from "./solana.js";
 import { startProfitWatch } from "./profit.js";
 import { autoScanTick, cachedScanRange, decorateScan, enqueueScan, getJob, refreshOne, startLiveTail, stopScan, warmScanRange } from "./scanner.js";
@@ -752,6 +753,7 @@ const port = Number(process.env.PORT) || 4177;
 app.listen(port, "127.0.0.1", () => {
   console.log(`Rival Tracker running at http://127.0.0.1:${port}`);
   startPaidWatch();
+  startPenaltyWatch();
   startSolWatch();
   startFastWatch();
   startAthWatch();
