@@ -6,6 +6,8 @@ import {
   listRecentSolMints,
   listSolBandAlerts,
   listSolBalanceTargets,
+  listSolDevs,
+  listSolDevWatch,
   listSolRivals,
   listSolTokenMints,
   listUnalertedSolLaunches,
@@ -15,6 +17,7 @@ import {
   markSolPaidAlerted,
   markSolCapRugAlerted,
   markSolRugAlerted,
+  markSolDevLaunched,
   markSolSeen,
   markSolThinAlerted,
   releaseSolCapRugAlert,
@@ -26,8 +29,11 @@ import {
   saveSolPaid,
   resetSolRugBalances,
   saveSolRugBalance,
+  saveSolDev,
   saveSolToken,
   setSolCursor,
+  setSolDevCursor,
+  setSolFunderCursor,
   solPaidBaseline,
   solSnapshot,
   updateSolMarket,
@@ -38,11 +44,11 @@ import { nowSec, sleep } from "./util.js";
 const RPCS = ["https://solana-rpc.publicnode.com", "https://api.mainnet-beta.solana.com"];
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 const SEEDS = [
-  { address: "FcSCwPNo9jEi6T2hpJyS6Qyf7gnbCQBMRp9j4EQq4G58", label: "Pain", color: "#ffb020" },
-  { address: "ZXezTa6K1KEtbZwodqu6ScPWraVVdu1Y1AjotR5se5p", label: "Hunter", color: "#8eb6ff" },
-  { address: "FPjaxwXXxVg961ryDnMwa7Swxn96EgV6PDqKPjHSyANv", label: "Bahu", color: "#c9a6ff" },
-  { address: "EGGuvXireJ5CVbpBpkAFNFeo3x9yBG16P6ztQGcrYP9n", label: "Cacao", color: "#79e3d6" },
-  { address: "H7pg45TvjQeHGwPPpntWDbJ9soTA7gnjfDDMXXdmNyPH", label: "Doremon", color: "#ff8f70" },
+  { address: "FcSCwPNo9jEi6T2hpJyS6Qyf7gnbCQBMRp9j4EQq4G58", label: "Pain", color: "#ffb020", funder: "u6PJ8DtQuPFnfmwHbGFULQ4u4EgjDiyYKjVEsynXq2w" },
+  { address: "ZXezTa6K1KEtbZwodqu6ScPWraVVdu1Y1AjotR5se5p", label: "Hunter", color: "#8eb6ff", funder: "4MwyhDLmKumFYfMxdWDxPyyHWKikJQGN1PzhdNdcn2hA" },
+  { address: "FPjaxwXXxVg961ryDnMwa7Swxn96EgV6PDqKPjHSyANv", label: "Bahu", color: "#c9a6ff", funder: "BtHPyiFKidC56Kw7p5VG1joo9WVamqc28diK5QcJ6zqW" },
+  { address: "EGGuvXireJ5CVbpBpkAFNFeo3x9yBG16P6ztQGcrYP9n", label: "Cacao", color: "#79e3d6", funder: "ABNL41SwMLVRaCq6okEWsWyvLwm56nazUNwMrTHgmuyf" },
+  { address: "H7pg45TvjQeHGwPPpntWDbJ9soTA7gnjfDDMXXdmNyPH", label: "Doremon", color: "#ff8f70", funder: "B48kNVXs4YK4amkBCH2XokQiv1SeiVQGHDR17xDeKAAn" },
 ];
 const FEEDS = [
   "https://api.dexscreener.com/token-profiles/latest/v1",
@@ -67,6 +73,7 @@ const txMisses = new Map();
 const launchMissed = new Set();
 let rpcCursor = 0;
 let paidCursor = 0;
+let devActivityCursor = 0;
 let balanceCursor = 0;
 let rugCursor = 0;
 let lastDextools = 0;
@@ -74,6 +81,9 @@ let lastGmgn = 0;
 
 function seedRivals() {
   for (const rival of SEEDS) ensureSolRival(rival);
+  for (const rival of listSolRivals()) {
+    if (rival.address) saveSolDev(rival.id, rival.address, "dev");
+  }
 }
 
 export function startSolWatch() {
@@ -226,8 +236,82 @@ async function creatorRows(mints) {
   }
 }
 
+const MIN_FUND_LAMPORTS = 1_000_000;
+const FUND_LOOKBACK_SEC = 36 * 3600;
+const SKIP_ACCOUNTS = new Set([
+  "11111111111111111111111111111111",
+  "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+  "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+  "ComputeBudget111111111111111111111111111111",
+  SOL_MINT,
+  "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+  "pfeeUxB6jkeY1Hxd7CsFCAjcbHA9rWtchMGdZ6VojVZ",
+  "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
+  "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8",
+]);
+let devCache = { at: 0, map: new Map() };
+const funderMiss = new Map();
+const fillingDev = new Set();
+
+function rememberDev(address, rivalId) {
+  devCache.map.set(address, rivalId);
+  devCache.at = Date.now();
+}
+
+function devMap() {
+  if (Date.now() - devCache.at > 3000 || !devCache.map.size) {
+    devCache = {
+      at: Date.now(),
+      map: new Map(listSolDevs().map((dev) => [dev.address, dev.rival_id])),
+    };
+  }
+  return devCache.map;
+}
+
+function rivalForCreator(rivals, creator) {
+  if (!creator) return null;
+  const direct = rivals.find((rival) => rival.enabled && rival.address === creator);
+  if (direct) return direct;
+  const rivalId = devMap().get(creator);
+  if (!rivalId) return null;
+  return rivals.find((rival) => rival.enabled && rival.id === rivalId) || null;
+}
+
 function rivalByDev(rivals, creator) {
-  return rivals.find((rival) => rival.enabled && rival.address === creator) || null;
+  return rivalForCreator(rivals, creator);
+}
+
+function instructionLists(tx) {
+  const lists = [tx?.transaction?.message?.instructions || []];
+  for (const inner of tx?.meta?.innerInstructions || []) lists.push(inner.instructions || []);
+  return lists;
+}
+
+function solRecipients(tx, funder) {
+  const found = new Set();
+  for (const list of instructionLists(tx)) {
+    for (const ix of list) {
+      const program = String(ix?.program || "");
+      const programId = String(ix?.programId || "");
+      if (program !== "system" && programId !== "11111111111111111111111111111111") continue;
+      const info = ix?.parsed?.info || {};
+      const lamports = Number(info.lamports) || 0;
+      if (lamports < MIN_FUND_LAMPORTS || info.source !== funder) continue;
+      const dest = ix?.parsed?.type === "createAccount" ? info.newAccount : info.destination;
+      if (!dest || dest === funder || SKIP_ACCOUNTS.has(dest)) continue;
+      found.add(dest);
+    }
+  }
+  return [...found];
+}
+
+function reservedWallets(rivals) {
+  const reserved = new Set(SKIP_ACCOUNTS);
+  for (const rival of rivals) {
+    if (rival.address) reserved.add(rival.address);
+    if (rival.funder) reserved.add(rival.funder);
+  }
+  return reserved;
 }
 
 function accountKeys(tx) {
@@ -442,12 +526,18 @@ async function readTx(signature) {
 async function acceptCreators(rows, rivals, tx = null, signature = "", blockTime = 0) {
   const known = new Set(listSolTokenMints());
   for (const row of rows) {
-    const rival = rivalByDev(rivals, row.creator);
+    let rival = rivalForCreator(rivals, row.creator);
+    if (!rival && row.creator) rival = await rivalFromFunding(row.creator, rivals);
     if (!rival) {
-      if (row.creator) notOurs.set(row.address, Date.now() + 6 * 3600_000);
+      if (row.creator) notOurs.set(row.address, Date.now() + 20 * 60_000);
       continue;
     }
     notOurs.delete(row.address);
+    if (row.creator) {
+      saveSolDev(rival.id, row.creator, rival.address === row.creator ? "dev" : "funded");
+      rememberDev(row.creator, rival.id);
+      markSolDevLaunched(rival.id, row.creator);
+    }
     const saved = saveSolToken({
       address: row.address,
       rivalId: rival.id,
@@ -613,9 +703,11 @@ async function backfill(rival) {
   markSolBackfill(rival.id);
 }
 
-async function activityFor(rival) {
+async function activityFor(address) {
+  const wallet = String(address || "").trim();
+  if (!wallet) return [];
   const value = await gmgnEvaluate(`(async () => {
-    const response = await fetch("/vas/api/v1/wallet_activity/sol?wallet=${rival.address}&limit=20&type=launch", {
+    const response = await fetch("/vas/api/v1/wallet_activity/sol?wallet=${wallet}&limit=20&type=launch", {
       credentials: "include",
       headers: { accept: "application/json" }
     });
@@ -631,6 +723,144 @@ async function activityFor(rival) {
     return mints.slice(0, 12);
   })()`);
   return Array.isArray(value) ? value : [];
+}
+
+async function rivalFromFunding(creator, rivals) {
+  const missedUntil = funderMiss.get(creator) || 0;
+  if (missedUntil > Date.now()) return null;
+  const funders = rivals.filter((rival) => rival.enabled && rival.funder);
+  if (!funders.length) return null;
+  let signatures = [];
+  try {
+    signatures = await rpc("getSignaturesForAddress", [creator, { limit: 20, commitment: "confirmed" }]);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(signatures)) return null;
+  for (const row of signatures) {
+    if (row.err) continue;
+    const tx = await readTx(row.signature).catch(() => null);
+    if (!tx) continue;
+    for (const rival of funders) {
+      if (!solRecipients(tx, rival.funder).includes(creator)) continue;
+      saveSolDev(rival.id, creator, "funded");
+      rememberDev(creator, rival.id);
+      funderMiss.delete(creator);
+      return rival;
+    }
+  }
+  funderMiss.set(creator, Date.now() + 10 * 60_000);
+  return null;
+}
+
+async function backfillDev(rival, address) {
+  if (fillingDev.has(address)) return;
+  fillingDev.add(address);
+  try {
+    const signatures = await rpc("getSignaturesForAddress", [address, { limit: 40, commitment: "confirmed" }]);
+    const rows = Array.isArray(signatures) ? signatures : [];
+    const newest = rows[0]?.signature || "none";
+    const mints = new Set();
+    for (const row of rows) {
+      if (row.err) continue;
+      if (row.blockTime && nowSec() - row.blockTime > FUND_LOOKBACK_SEC) break;
+      const tx = await readTx(row.signature).catch(() => null);
+      if (!tx) continue;
+      for (const mint of mintsOf(tx)) mints.add(mint);
+    }
+    const found = [...mints];
+    for (const mint of found) notOurs.delete(mint);
+    if (found.length) {
+      const creators = await creatorRows(found).catch(() => []);
+      await acceptCreators(creators, listSolRivals());
+    }
+    setSolDevCursor(rival.id, address, newest);
+  } finally {
+    fillingDev.delete(address);
+  }
+}
+
+async function watchFunder(rival) {
+  const funder = String(rival.funder || "").trim();
+  if (!funder || !rival.enabled) return;
+  const rivals = listSolRivals();
+  const cursor = String(rival.funder_cursor || "");
+  const floor = nowSec() - FUND_LOOKBACK_SEC;
+  let before = "";
+  let newest = "";
+  const fresh = [];
+  let finished = false;
+  for (let page = 0; page < (cursor ? 4 : 8); page += 1) {
+    const signatures = await rpc("getSignaturesForAddress", [
+      funder,
+      { limit: 100, before: before || undefined, commitment: "confirmed" },
+    ]);
+    if (!Array.isArray(signatures) || !signatures.length) {
+      finished = true;
+      break;
+    }
+    if (!newest) newest = signatures[0].signature;
+    for (const row of signatures) {
+      if (cursor && row.signature === cursor) {
+        finished = true;
+        break;
+      }
+      if (!cursor && row.blockTime && row.blockTime < floor) {
+        finished = true;
+        break;
+      }
+      if (!row.err) fresh.push(row);
+    }
+    if (finished) break;
+    before = signatures[signatures.length - 1].signature;
+    if (signatures.length < 100) {
+      finished = true;
+      break;
+    }
+  }
+  fresh.reverse();
+  const reserved = reservedWallets(rivals);
+  for (const row of fresh) {
+    const tx = await readTx(row.signature).catch(() => null);
+    if (!tx) continue;
+    for (const dest of solRecipients(tx, funder)) {
+      if (reserved.has(dest)) continue;
+      const saved = saveSolDev(rival.id, dest, "funded");
+      rememberDev(dest, rival.id);
+      if (saved.created) console.log("solana dev", rival.label, dest);
+    }
+  }
+  if (newest) setSolFunderCursor(rival.id, newest);
+}
+
+async function watchDev(dev) {
+  const rival = { id: dev.rival_id, label: dev.label, enabled: dev.enabled, address: dev.address };
+  if (!dev.cursor_sig) {
+    await backfillDev(rival, dev.address);
+    return;
+  }
+  const signatures = await rpc("getSignaturesForAddress", [dev.address, { limit: 20, commitment: "confirmed" }]);
+  if (!Array.isArray(signatures)) return;
+  const fresh = [];
+  for (const row of signatures) {
+    if (row.signature === dev.cursor_sig) break;
+    fresh.push(row);
+  }
+  fresh.reverse();
+  const rivals = listSolRivals();
+  for (const row of fresh) {
+    if (row.err) {
+      setSolDevCursor(dev.rival_id, dev.address, row.signature);
+      continue;
+    }
+    const tx = await readTx(row.signature).catch(() => null);
+    if (!tx) return;
+    const rows = await creatorRows(mintsOf(tx)).catch(() => []);
+    await acceptCreators(rows, rivals, tx, row.signature, row.blockTime || 0);
+    applyTxBalances(tx, dev.address, row.signature, row.blockTime || 0);
+    setSolDevCursor(dev.rival_id, dev.address, row.signature);
+  }
+  if (!fresh.length) setSolDevCursor(dev.rival_id, dev.address, dev.cursor_sig);
 }
 
 async function watchWallet(rival) {
@@ -996,6 +1226,32 @@ async function runSolWatch() {
     }
   };
   historyLoop();
+  const funderLoop = async () => {
+    while (true) {
+      const startedAt = Date.now();
+      try {
+        for (const rival of listSolRivals()) {
+          if (!rival.enabled || !rival.funder) continue;
+          await watchFunder(rival);
+        }
+      } catch (error) {
+        console.error("solana funder", error.message);
+      }
+      await sleep(Math.max(500, 3000 - (Date.now() - startedAt)));
+    }
+  };
+  const devLoop = async () => {
+    while (true) {
+      try {
+        for (const dev of listSolDevWatch(3)) await watchDev(dev);
+      } catch (error) {
+        console.error("solana dev watch", error.message);
+      }
+      await sleep(1500);
+    }
+  };
+  funderLoop();
+  devLoop();
   const chainLoop = async () => {
     while (true) {
       const startedAt = Date.now();
@@ -1015,11 +1271,20 @@ async function runSolWatch() {
       try {
         const rivals = listSolRivals().filter((rival) => rival.enabled);
         for (const rival of rivals) {
-          const mints = await activityFor(rival);
+          const mints = await activityFor(rival.address);
           markSolSeen(rival.id);
           const rows = await creatorRows(mints);
           await acceptCreators(rows, rivals);
         }
+        const primaries = new Set(rivals.map((rival) => rival.address));
+        const extras = listSolDevs().filter((dev) => !primaries.has(dev.address));
+        for (let index = 0; index < 3 && extras.length; index += 1) {
+          const dev = extras[(devActivityCursor + index) % extras.length];
+          const mints = await activityFor(dev.address);
+          const rows = await creatorRows(mints);
+          await acceptCreators(rows, rivals);
+        }
+        if (extras.length) devActivityCursor = (devActivityCursor + 3) % extras.length;
         for (const row of listUnalertedSolLaunches()) {
           await fillMarket(row.address);
           await publishLaunch(row.address, { label: row.rival });

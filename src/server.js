@@ -697,12 +697,16 @@ app.post("/api/sol/rivals", (req, res) => {
   if (!address) return res.status(400).json({ error: "Enter a valid Solana address." });
   if (!label) return res.status(400).json({ error: "Give this rival a name." });
   try {
+    const funderText = String(req.body.funder || "").trim();
+    const funder = funderText ? solAddress(funderText) : "";
+    if (funderText && !funder) return res.status(400).json({ error: "Enter a valid funding wallet." });
     res.status(201).json(
       createSolRival({
         address,
         label,
         notes: String(req.body.notes || "").trim(),
         color: String(req.body.color || "#ffb020"),
+        funder,
       }),
     );
   } catch (error) {
@@ -727,6 +731,12 @@ app.patch("/api/sol/rivals/:id", (req, res) => {
     fields.label = label;
   }
   if (req.body.notes != null) fields.notes = String(req.body.notes);
+  if (req.body.funder != null) {
+    const funderText = String(req.body.funder || "").trim();
+    const funder = funderText ? solAddress(funderText) : "";
+    if (funderText && !funder) return res.status(400).json({ error: "Enter a valid funding wallet." });
+    fields.funder = funder;
+  }
   if (req.body.color != null) fields.color = String(req.body.color);
   if (req.body.enabled != null) fields.enabled = req.body.enabled ? 1 : 0;
   try {

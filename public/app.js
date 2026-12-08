@@ -852,7 +852,7 @@ function viewSolRivals() {
     <div class="toolbar">
       <div class="chips">${chainChips("rivalChain")}</div>
       ${iconAction({ kind: "add", label: "Add rival", act: "add-sol" })}
-      <span class="muted">Live $20K+ · Thin $3K–$20K · Rugged under $3K</span>
+      <span class="muted">Matched by the funding wallet and every dev wallet it pays. Live $20K+ · Thin $3K–$20K · Rugged under $3K</span>
     </div>
     <div class="table-panel rival-board sol-board">
       <div class="table-scroll">
@@ -940,9 +940,11 @@ function solRivalRow(rival) {
           <i class="swatch" style="background:${esc(rival.color)}"></i>
           <span>
             <span class="name">${esc(rival.label)} ${Number(rival.enabled) === 0 ? `<i class="pill drained">paused</i>` : ""}</span>
-            <span class="addr">${esc(shortAddr(rival.address))}</span>
+            <span class="addr" title="${esc(rival.address)}">${esc(shortAddr(rival.address))}</span>
+            ${rival.funder ? `<span class="addr" title="${esc(rival.funder)}">Fund ${esc(shortAddr(rival.funder))}</span>` : ""}
           </span>
         </button>
+        <button class="dev-count" type="button" data-act="sol-devs" data-id="${rival.id}" title="Dev wallets funded for this rival">${Number((rival.devs || []).length).toLocaleString()} devs</button>
         ${copyIcon(rival.address)}
       </div>
     </td>
@@ -2579,13 +2581,33 @@ function paintModal() {
       <p class="muted">${esc(modal.body)}</p>
       <div class="actions"><button class="btn" type="button" data-act="close">Cancel</button><button class="btn danger" type="submit">${esc(modal.confirm || "Delete")}</button></div>
     </form></div>`;
+  } else if (modal.mode === "sol-devs") {
+    const rival = modal.rival || { label: "Rival", devs: [] };
+    const devs = [...(rival.devs || [])].sort((a, b) => (Number(b.launched) || 0) - (Number(a.launched) || 0) || (Number(b.found_at) || 0) - (Number(a.found_at) || 0));
+    const rows = devs.length
+      ? devs.map((dev) => `<tr>
+          <td class="addr">${esc(dev.address)}</td>
+          <td>${esc(dev.address === rival.address ? "Original" : dev.source === "dev" ? "Original" : "Funded")}</td>
+          <td>${Number(dev.launched) ? `<span class="pill live">Launched</span>` : `<span class="pill thin">Watching</span>`}</td>
+          <td>${dev.found_at ? esc(formatKst(dev.found_at)) : "—"}</td>
+          <td><a class="link-pill" href="https://gmgn.ai/sol/address/${esc(dev.address)}" target="_blank" rel="noreferrer">GMGN</a></td>
+        </tr>`).join("")
+      : `<tr><td colspan="5"><div class="empty"><h3>No dev wallets yet</h3><p>Wallets paid by the funding wallet show up here.</p></div></td></tr>`;
+    root.innerHTML = `<div class="modal-back"><section class="modal dev-modal">
+      <div class="modal-head"><div><h3>${esc(rival.label)} dev wallets</h3><p class="muted">${rival.funder ? `Funding ${esc(rival.funder)}` : "No funding wallet saved yet."}</p></div><button class="icon-close" type="button" data-act="close" aria-label="Close">×</button></div>
+      <div class="manage-table dev-list"><table>
+        <thead><tr><th>Dev wallet</th><th>From</th><th>Status</th><th>Seen (${esc(zoneLabel())})</th><th></th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>
+    </section></div>`;
   } else {
     const rival = modal.rival || { label: "", address: "", notes: "", color: COLORS[0], enabled: 1 };
     const solForm = modal.mode === "sol-add" || modal.mode === "sol-edit";
     root.innerHTML = `<div class="modal-back"><form class="modal" id="rival-form">
       <h3>${modal.mode === "edit" || modal.mode === "sol-edit" ? "Edit rival" : "Add rival"}</h3>
       <div class="field"><label>Name</label><input name="label" value="${esc(rival.label)}" required /></div>
-      <div class="field"><label>${solForm ? "Solana address" : "Address"}</label><input name="address" value="${esc(rival.address)}" required spellcheck="false" /></div>
+      <div class="field"><label>${solForm ? "Dev wallet" : "Address"}</label><input name="address" value="${esc(rival.address)}" required spellcheck="false" /></div>
+      ${solForm ? `<div class="field"><label>Funding wallet</label><input name="funder" value="${esc(rival.funder || "")}" spellcheck="false" placeholder="Wallet that pays this rival's dev wallets" /></div>` : ""}
       <div class="field"><label>Notes</label><textarea name="notes" rows="3">${esc(rival.notes || "")}</textarea></div>
       <div class="field"><label>Color</label><div class="colors">${COLORS.map((color) => `<button type="button" data-act="color" data-color="${color}" class="${rival.color === color ? "on" : ""}" style="background:${color}"></button>`).join("")}</div></div>
       ${modal.mode === "edit" ? `<label class="check"><input type="checkbox" name="enabled" ${rival.enabled ? "checked" : ""}/> Include in Scan all</label>` : ""}
@@ -6273,6 +6295,13 @@ async function onClick(event) {
   }
   if (act === "add-sol") {
     state.modal = { mode: "sol-add", color: COLORS[1] };
+    paintModal();
+    return;
+  }
+  if (act === "sol-devs") {
+    const rival = (solData().rivals || []).find((item) => item.id === Number(button.dataset.id));
+    if (!rival) return;
+    state.modal = { mode: "sol-devs", id: rival.id, rival };
     paintModal();
     return;
   }

@@ -1214,6 +1214,31 @@ db.exec(`
 `);
 
 for (const column of [
+  "funder TEXT NOT NULL DEFAULT ''",
+  "funder_cursor TEXT NOT NULL DEFAULT ''",
+]) {
+  try {
+    db.exec(`ALTER TABLE sol_rivals ADD COLUMN ${column}`);
+  } catch {
+    // The column is already there.
+  }
+}
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS sol_devs (
+    rival_id INTEGER NOT NULL,
+    address TEXT NOT NULL,
+    found_at INTEGER NOT NULL,
+    cursor_sig TEXT NOT NULL DEFAULT '',
+    seen_at INTEGER,
+    source TEXT NOT NULL DEFAULT '',
+    launched INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (rival_id, address)
+  );
+  CREATE INDEX IF NOT EXISTS idx_sol_devs_address ON sol_devs(address);
+`);
+
+for (const column of [
   "launch_lamports TEXT NOT NULL DEFAULT ''",
   "rug_lamports TEXT NOT NULL DEFAULT ''",
   "last_sell_lamports TEXT NOT NULL DEFAULT ''",
@@ -2587,25 +2612,32 @@ export function getSolRivalByAddress(address) {
   return db.prepare("SELECT * FROM sol_rivals WHERE address = ?").get(address);
 }
 
-export function ensureSolRival({ address, label, color }) {
+export function ensureSolRival({ address, label, color, funder }) {
   const existing = getSolRivalByAddress(address);
-  if (existing) return existing;
+  const nextFunder = String(funder || "").trim();
+  if (existing) {
+    if (nextFunder && existing.funder !== nextFunder) {
+      db.prepare("UPDATE sol_rivals SET funder = ?, funder_cursor = '', updated_at = ? WHERE id = ?").run(nextFunder, nowSec(), existing.id);
+      return getSolRival(existing.id);
+    }
+    return existing;
+  }
   const ts = nowSec();
   db.prepare(
-    `INSERT INTO sol_rivals(address, label, notes, color, enabled, created_at, updated_at)
-     VALUES(?, ?, '', ?, 1, ?, ?)`,
-  ).run(address, label, color || "#ffb020", ts, ts);
+    `INSERT INTO sol_rivals(address, label, notes, color, enabled, funder, created_at, updated_at)
+     VALUES(?, ?, '', ?, 1, ?, ?, ?)`,
+  ).run(address, label, color || "#ffb020", nextFunder, ts, ts);
   return getSolRivalByAddress(address);
 }
 
-export function createSolRival({ address, label, notes, color }) {
+export function createSolRival({ address, label, notes, color, funder }) {
   const ts = nowSec();
   const result = db
     .prepare(
-      `INSERT INTO sol_rivals(address, label, notes, color, enabled, created_at, updated_at)
-       VALUES(?, ?, ?, ?, 1, ?, ?)`,
+      `INSERT INTO sol_rivals(address, label, notes, color, enabled, funder, created_at, updated_at)
+       VALUES(?, ?, ?, ?, 1, ?, ?, ?)`,
     )
-    .run(address, label, notes || "", color || "#ffb020", ts, ts);
+    .run(address, label, notes || "", color || "#ffb020", String(funder || "").trim(), ts, ts);
   return getSolRival(Number(result.lastInsertRowid));
 }
 
@@ -2616,9 +2648,13 @@ export function updateSolRival(id, fields) {
   if (address !== current.address) {
     db.prepare("UPDATE sol_rivals SET cursor_sig = '' WHERE id = ?").run(id);
   }
+  const funder = fields.funder != null ? String(fields.funder || "").trim() : current.funder || "";
+  if (funder !== (current.funder || "")) {
+    db.prepare("UPDATE sol_rivals SET funder_cursor = '' WHERE id = ?").run(id);
+  }
   db.prepare(
     `UPDATE sol_rivals
-     SET address = ?, label = ?, notes = ?, color = ?, enabled = ?, updated_at = ?
+     SET address = ?, label = ?, notes = ?, color = ?, enabled = ?, funder = ?, updated_at = ?
      WHERE id = ?`,
   ).run(
     address,
@@ -2626,6 +2662,7 @@ export function updateSolRival(id, fields) {
     fields.notes ?? current.notes,
     fields.color ?? current.color,
     fields.enabled ?? current.enabled,
+    funder,
     nowSec(),
     id,
   );
@@ -2636,6 +2673,7 @@ export function deleteSolRival(id) {
   const mints = db.prepare("SELECT address FROM sol_tokens WHERE rival_id = ?").all(id);
   for (const row of mints) db.prepare("DELETE FROM sol_paid WHERE token_address = ?").run(row.address);
   db.prepare("DELETE FROM sol_tokens WHERE rival_id = ?").run(id);
+  db.prepare("DELETE FROM sol_devs WHERE rival_id = ?").run(id);
   db.prepare("DELETE FROM sol_rivals WHERE id = ?").run(id);
 }
 
@@ -2650,6 +2688,54 @@ export function setSolCursor(id, signature) {
 
 export function markSolSeen(id) {
   db.prepare("UPDATE sol_rivals SET seen_at = ? WHERE id = ?").run(nowSec(), id);
+}
+
+export function setSolFunderCursor(id, signature) {
+  db.prepare("UPDATE sol_rivals SET funder_cursor = ?, updated_at = ? WHERE id = ?").run(signature || "", nowSec(), id);
+}
+
+export function saveSolDev(rivalId, address, source = "funded") {
+  const wallet = String(address || "").trim();
+  if (!wallet) return { created: false };
+  const existing = db.prepare("SELECT address, launched FROM sol_devs WHERE rival_id = ? AND address = ?").get(rivalId, wallet);
+  if (existing) return { created: false, launched: Number(existing.launched) === 1 };
+  db.prepare(
+    "INSERT INTO sol_devs(rival_id, address, found_at, source, launched) VALUES(?, ?, ?, ?, 0)",
+  ).run(rivalId, wallet, nowSec(), source || "funded");
+  return { created: true, launched: false };
+}
+
+export function markSolDevLaunched(rivalId, address) {
+  db.prepare("UPDATE sol_devs SET launched = 1 WHERE rival_id = ? AND address = ?").run(rivalId, address);
+}
+
+export function listSolDevs() {
+  return db.prepare("SELECT rival_id, address, found_at, source, launched, cursor_sig, seen_at FROM sol_devs ORDER BY found_at DESC").all();
+}
+
+export function listSolDevWatch(limit = 4) {
+  return db
+    .prepare(
+      `SELECT d.rival_id, d.address, d.cursor_sig, d.found_at, r.label, r.enabled
+       FROM sol_devs d
+       JOIN sol_rivals r ON r.id = d.rival_id
+       WHERE r.enabled = 1
+         AND d.address NOT IN (SELECT address FROM sol_rivals)
+       ORDER BY CASE WHEN d.cursor_sig = '' THEN 0 ELSE 1 END,
+                CASE WHEN d.cursor_sig = '' THEN d.found_at ELSE 0 END DESC,
+                COALESCE(d.seen_at, 0) ASC
+       LIMIT ?`,
+    )
+    .all(limit);
+}
+
+export function setSolDevCursor(rivalId, address, signature) {
+  db.prepare("UPDATE sol_devs SET cursor_sig = ?, seen_at = ? WHERE rival_id = ? AND address = ?").run(
+    signature || "",
+    nowSec(),
+    rivalId,
+    address,
+  );
 }
 
 export function markSolBackfill(id) {
@@ -3104,6 +3190,17 @@ export function releaseSolPaidAlert(fingerprint) {
 
 export function solSnapshot() {
   const rivals = listSolRivals();
+  const devsByRival = new Map();
+  for (const dev of listSolDevs()) {
+    const list = devsByRival.get(dev.rival_id) || [];
+    list.push({
+      address: dev.address,
+      found_at: dev.found_at,
+      source: dev.source,
+      launched: dev.launched,
+    });
+    devsByRival.set(dev.rival_id, list);
+  }
   const counts = new Map(
     db
       .prepare("SELECT rival_id, COUNT(*) AS n, MAX(created_at) AS last_launch FROM sol_tokens GROUP BY rival_id")
@@ -3129,7 +3226,7 @@ export function solSnapshot() {
   return {
     rivals: rivals.map((rival) => {
       const count = counts.get(rival.id) || {};
-      return { ...rival, tokens: count.n || 0, lastLaunch: count.last_launch || 0 };
+      return { ...rival, tokens: count.n || 0, lastLaunch: count.last_launch || 0, devs: devsByRival.get(rival.id) || [] };
     }),
     tokens,
   };
