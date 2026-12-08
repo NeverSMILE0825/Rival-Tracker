@@ -226,11 +226,12 @@ async function creatorRows(mints) {
         createdAt: Number(row.creation_timestamp) || 0
       }));
     })()`);
-    const found = new Set((value || []).map((row) => row.address));
+    const rows = Array.isArray(value) ? value : [];
+    const found = new Set(rows.map((row) => row.address));
     for (const mint of wanted) {
       if (!found.has(mint)) notOurs.set(mint, Date.now() + 20_000);
     }
-    return value || [];
+    return rows;
   } finally {
     for (const mint of wanted) pending.delete(mint);
   }
@@ -771,7 +772,7 @@ async function backfillDev(rival, address) {
     const found = [...mints];
     for (const mint of found) notOurs.delete(mint);
     if (found.length) {
-      const creators = await creatorRows(found).catch(() => []);
+      const creators = await creatorRows(found);
       await acceptCreators(creators, listSolRivals());
     }
     setSolDevCursor(rival.id, address, newest);
