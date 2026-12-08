@@ -1,6 +1,5 @@
 import {
   addEvent,
-  claimEvent,
   countQueued,
   countTokensForDeployer,
   dueDeployers,
@@ -47,7 +46,6 @@ import {
 import { refreshMarkets } from "./market.js";
 import { watchPaid } from "./paid.js";
 import { watchNarrative } from "./narrative.js";
-import { notifyLaunch } from "./telegram.js";
 import { ethToWei, formatEth, formatKst, normalizeAddress, nowSec, sleep, timezoneLabel, zonedUnix } from "./util.js";
 
 const HISTORY_OFFSET = 1000;
@@ -862,23 +860,7 @@ async function saveMints(competitor, tx, receipt) {
         symbol: token.meta.symbol,
         createdAt: Number(tx.timeStamp),
       });
-      if (getSettings().fastMode !== "1") {
-        if (claimEvent({
-          kind: "launch",
-          competitorId: competitor.id,
-          address: token.address,
-          message: `${token.meta.symbol} launched by ${competitor.label} · ${zonedStamp(Number(tx.timeStamp))}`,
-        })) notifyLaunch({
-          symbol: token.meta.symbol,
-          name: token.meta.name,
-          address: token.address,
-          deployer: competitor.address,
-          rival: competitor.label,
-          launchedAt: Number(tx.timeStamp),
-          detectedAt: nowSec(),
-        });
-        watchPaid(token.address);
-      }
+      if (getSettings().fastMode !== "1") watchPaid(token.address);
       created.push(token.address);
     }
   }
@@ -1042,24 +1024,7 @@ async function inspectDeployer(address, settings) {
             symbol: token.meta.symbol,
             createdAt: Number(tx.timeStamp),
           });
-          const rival = fundings[0];
-          if (getSettings().fastMode !== "1") {
-            if (claimEvent({
-              kind: "launch",
-              competitorId: rival.competitor_id,
-              address: token.address,
-              message: `${token.meta.symbol} launched · ${rival.label} · ${zonedStamp(Number(tx.timeStamp))}`,
-            })) notifyLaunch({
-              symbol: token.meta.symbol,
-              name: token.meta.name,
-              address: token.address,
-              deployer: address,
-              rival: rival.label,
-              launchedAt: Number(tx.timeStamp),
-              detectedAt: nowSec(),
-            });
-            watchPaid(token.address);
-          }
+          if (getSettings().fastMode !== "1") watchPaid(token.address);
           found.push(token.address);
         }
       }

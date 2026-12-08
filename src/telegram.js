@@ -46,12 +46,14 @@ export async function notifyLaunch(launch) {
   try {
     const settings = getSettings();
     if (settings.telegramAlerts !== "1") return;
+    const pooledAt = Number(launch.pooledAt) || 0;
+    if (!pooledAt) return;
     const since = Number(settings.telegramSince) || 0;
-    const launchedAt = Number(launch.launchedAt) || 0;
+    const launchedAt = Number(launch.launchedAt) || pooledAt;
     if (settings.fastMode === "1" && !launch.fast) return;
-    if (!since || launchedAt + CLOCK_SKEW_SEC < since) return;
+    if (!since || pooledAt + CLOCK_SKEW_SEC < since) return;
     const detectedAt = Number(launch.detectedAt) || nowSec();
-    if (launchedAt && detectedAt - launchedAt > 15 * 60) return;
+    if (detectedAt - pooledAt > 15 * 60) return;
     const found = launch.market || (await within(lookupLaunchMarket(launch.address).catch(() => null), 700));
     const market = await withLiveCap(launch.address, found);
     const links = tokenLinks(launch.address, launch.deployer, market);

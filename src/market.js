@@ -1,4 +1,5 @@
 import { capStatus, getSettings, getToken, listTokenAddresses, noteLiquidityAdded, noteMarketCap, replaceTokenPairs, setTokenBanner, updateTokenMarket } from "./db.js";
+import { alertPooledLaunch } from "./pool-alert.js";
 import { fetchAlikePools, fetchPairSwaps, pickMainV4, quoteScore } from "./v4pools.js";
 import { nowSec, sleep } from "./util.js";
 
@@ -216,7 +217,7 @@ async function rememberLaunchMarket(token, pairs) {
   if (!records.length) return;
   const enriched = await attachV4Pairs(token, records, threshold);
   replaceTokenPairs(token, enriched);
-  noteLiquidityAdded(token);
+  const firstPool = noteLiquidityAdded(token);
   const winner = displayPair(enriched);
   if (!winner) return;
   const previousPeak = Number(existing.peak_liquidity_usd) || 0;
@@ -242,6 +243,15 @@ async function rememberLaunchMarket(token, pairs) {
     dextoolsUrl: winner.dextoolsUrl || dextoolsUrl(winner.pairAddress),
     dexscreenerUrl: `https://dexscreener.com/ethereum/${token}`,
   });
+  if (firstPool) {
+    alertPooledLaunch(token, Number(winner.pairCreatedAt) || Number(existing.pair_created_at) || 0, {
+      pairAddress: winner.pairAddress,
+      dextoolsUrl: winner.dextoolsUrl || dextoolsUrl(winner.pairAddress),
+      marketCap: winner.marketCap,
+      liquidityUsd: liquidity,
+      priceUsd: winner.priceUsd,
+    });
+  }
 }
 
 const supplyCache = new Map();
@@ -529,9 +539,10 @@ async function refreshMarketsNow(addresses, options = {}) {
         updated += 1;
         continue;
       }
+      let firstPool = false;
       if (records.length) {
         replaceTokenPairs(address, records);
-        noteLiquidityAdded(address);
+        firstPool = noteLiquidityAdded(address);
       } else {
         replaceTokenPairs(address, records);
       }
@@ -593,6 +604,15 @@ async function refreshMarketsNow(addresses, options = {}) {
         dextoolsUrl: winner.dextoolsUrl || dextoolsUrl(winner.pairAddress),
         dexscreenerUrl: `https://dexscreener.com/ethereum/${address}`,
       });
+      if (firstPool) {
+        alertPooledLaunch(address, Number(winner.pairCreatedAt) || Number(existing.pair_created_at) || 0, {
+          pairAddress: winner.pairAddress,
+          dextoolsUrl: winner.dextoolsUrl || dextoolsUrl(winner.pairAddress),
+          marketCap: winner.marketCap,
+          liquidityUsd: liquidity,
+          priceUsd: winner.priceUsd,
+        });
+      }
       updated += 1;
     }
     if (index + 30 < list.length) await sleep(250);

@@ -1,9 +1,8 @@
 import { parentPort } from "node:worker_threads";
 import { codeAt, internalTransfers, liveGetBlock, liveHeadBlock, liveReceipts, mintedTokens, readTokenMeta } from "./chain.js";
-import { claimEvent, getSettings, getToken, hasEvent, listCompetitors, listLaunchWatchers, recordFunding, saveSettings, setTokenLaunch, tokenExists, upsertToken } from "./db.js";
+import { getSettings, getToken, hasEvent, listCompetitors, listLaunchWatchers, recordFunding, saveSettings, setTokenLaunch, tokenExists, upsertToken } from "./db.js";
 import { lookupLaunch } from "./launch.js";
 import { watchNarrative } from "./narrative.js";
-import { notifyLaunch } from "./telegram.js";
 import { ethToWei, nowSec, sleep } from "./util.js";
 
 const QUOTES = new Set([
@@ -88,7 +87,6 @@ function noteWatchedFunding(tx, watcher, blockNumber, timestamp) {
 
 function publishChainLaunch({ address, meta, watcher, timestamp, blockNumber, hash }) {
   if (hasEvent("launch", address)) return;
-  const fresh = !timestamp || nowSec() - timestamp <= 15 * 60;
   if (!tokenExists(address)) {
     upsertToken({
       address,
@@ -107,29 +105,9 @@ function publishChainLaunch({ address, meta, watcher, timestamp, blockNumber, ha
       setTokenLaunch(address, { createdAt: timestamp, createdBlock: blockNumber, createdTx: hash, confirmed: false });
     }
   }
-  if (!claimEvent({
-    kind: "launch",
-    competitorId: watcher.competitorId,
-    address,
-    message: `${meta.symbol} launched · ${watcher.rival}`,
-  })) return;
   rememberPaid(address);
   void confirmLaunch(address);
-  if (!fresh) {
-    console.error("launch tip saved quiet", meta.symbol, address, `block ${blockNumber}`);
-    return;
-  }
-  void notifyLaunch({
-    fast: true,
-    symbol: meta.symbol,
-    name: meta.name,
-    address,
-    deployer: watcher.deployer,
-    rival: watcher.rival,
-    launchedAt: timestamp,
-    detectedAt: nowSec(),
-  });
-  console.error("launch tip", meta.symbol, address, `block ${blockNumber}`);
+  console.error("launch tip saved", meta.symbol, address, `block ${blockNumber}`);
 }
 
 function launchCandidate(tx) {

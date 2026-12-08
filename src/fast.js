@@ -178,14 +178,14 @@ async function considerPool(pool, createdAt, siblings = []) {
   }
   const stored = getToken(address);
   const detectedAt = nowSec();
-  const eventAt = Number(stored?.created_at) || launchedAt;
-  if (eventAt && detectedAt - eventAt > 15 * 60) {
+  const pooledAt = Number(createdAt) || 0;
+  if (!pooledAt || detectedAt - pooledAt > 15 * 60) {
     if (claimEvent({
       kind: "launch",
       competitorId: related.competitorId,
       address,
       message: `${token.symbol} launched · ${related.rival}`,
-    })) console.error("fast launch saved quiet", token.symbol, address, `${detectedAt - eventAt}s`);
+    })) console.error("fast launch saved quiet", token.symbol, address, `${detectedAt - pooledAt}s`);
     return "skip";
   }
   if (!claimEvent({
@@ -203,6 +203,7 @@ async function considerPool(pool, createdAt, siblings = []) {
     deployer: related.deployer,
     rival: related.rival,
     launchedAt: Number(stored?.created_at) || launchedAt,
+    pooledAt,
     detectedAt,
     market: {
       pairAddress: pair,

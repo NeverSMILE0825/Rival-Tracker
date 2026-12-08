@@ -23,6 +23,7 @@ import {
   swapTargetCounts,
 } from "./db.js";
 import { beginIncomeBaseline, finishIncomeBaseline, noteIncome } from "./income.js";
+import { alertPooledLaunch } from "./pool-alert.js";
 import { parentPort, Worker } from "node:worker_threads";
 import { nowSec, sleep } from "./util.js";
 
@@ -466,7 +467,10 @@ async function scanLiquidityAdd() {
           const stamp = addedBlock ? await blockTime(addedBlock) : 0;
           const changed = noteLiquidityAdded(token.address, stamp);
           saveLiquidityCursor(token.address, head, true);
-          if (changed) console.log("liquidity add", token.symbol || token.address);
+          if (changed) {
+            alertPooledLaunch(token.address, stamp);
+            console.log("liquidity add", token.symbol || token.address);
+          }
           return true;
         }
       }
