@@ -42,6 +42,7 @@ const SEEDS = [
   { address: "ZXezTa6K1KEtbZwodqu6ScPWraVVdu1Y1AjotR5se5p", label: "Hunter", color: "#8eb6ff" },
   { address: "FPjaxwXXxVg961ryDnMwa7Swxn96EgV6PDqKPjHSyANv", label: "Bahu", color: "#c9a6ff" },
   { address: "EGGuvXireJ5CVbpBpkAFNFeo3x9yBG16P6ztQGcrYP9n", label: "Cacao", color: "#79e3d6" },
+  { address: "H7pg45TvjQeHGwPPpntWDbJ9soTA7gnjfDDMXXdmNyPH", label: "Doremon", color: "#ff8f70" },
 ];
 const FEEDS = [
   "https://api.dexscreener.com/token-profiles/latest/v1",
