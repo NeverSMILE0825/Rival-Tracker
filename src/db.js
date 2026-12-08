@@ -9,7 +9,7 @@ fs.mkdirSync(dataDir, { recursive: true });
 const db = new DatabaseSync(path.join(dataDir, "tracker.db"));
 db.exec(`
   PRAGMA journal_mode = WAL;
-  PRAGMA busy_timeout = 5000;
+  PRAGMA busy_timeout = 15000;
 
   CREATE TABLE IF NOT EXISTS competitors (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -95,6 +95,12 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_fundings_comp ON fundings(competitor_id);
   CREATE INDEX IF NOT EXISTS idx_fundings_dep ON fundings(deployer);
   CREATE INDEX IF NOT EXISTS idx_fundings_comp_dep ON fundings(competitor_id, deployer);
+  CREATE TABLE IF NOT EXISTS deployer_rivals (
+    deployer TEXT NOT NULL,
+    competitor_id INTEGER NOT NULL,
+    PRIMARY KEY (deployer, competitor_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_deployer_rivals_comp ON deployer_rivals(competitor_id);
   CREATE TABLE IF NOT EXISTS token_pairs (
     pair_address TEXT PRIMARY KEY,
     token_address TEXT NOT NULL,
@@ -165,6 +171,16 @@ try {
   db.exec("ALTER TABLE alert_messages ADD COLUMN caption TEXT NOT NULL DEFAULT ''");
 } catch {
   /* the column is already there */
+}
+
+if (!db.prepare("SELECT value FROM settings WHERE key = 'deployerRivalsReady'").get()) {
+  db.exec(
+    `INSERT OR IGNORE INTO deployer_rivals(deployer, competitor_id)
+     SELECT deployer, competitor_id FROM fundings GROUP BY deployer, competitor_id`,
+  );
+  db.prepare(
+    "INSERT INTO settings(key, value) VALUES('deployerRivalsReady', '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
+  ).run();
 }
 
 const DEFAULTS = {
@@ -891,6 +907,7 @@ export function deleteCompetitor(id) {
 export function purgeCompetitorResults(id) {
   const deployers = db.prepare("SELECT DISTINCT deployer FROM fundings WHERE competitor_id = ?").all(id);
   db.prepare("DELETE FROM fundings WHERE competitor_id = ?").run(id);
+  db.prepare("DELETE FROM deployer_rivals WHERE competitor_id = ?").run(id);
   for (const row of deployers) {
     const left = Number(db.prepare("SELECT COUNT(*) AS n FROM fundings WHERE deployer = ?").get(row.deployer).n);
     if (left === 0) {
@@ -959,17 +976,22 @@ for (const [name, definition] of [
 }
 db.prepare("UPDATE tokens SET market_cap = NULL WHERE market_cap > 1000000000000").run();
 db.prepare("UPDATE token_pairs SET market_cap = NULL WHERE market_cap > 1000000000000").run();
-db.prepare(
-  `UPDATE tokens SET liquidity_added = 1
-   WHERE IFNULL(liquidity_added, 0) = 0
-     AND (
-       IFNULL(pair_address, '') != ''
-       OR IFNULL(pair_created_at, 0) > 0
-       OR IFNULL(peak_liquidity_usd, 0) > 0
-       OR liquidity_usd IS NOT NULL
-       OR address IN (SELECT token_address FROM token_pairs)
-     )`,
-).run();
+if (!db.prepare("SELECT value FROM settings WHERE key = 'liquidityAddedReady'").get()) {
+  db.prepare(
+    `UPDATE tokens SET liquidity_added = 1
+     WHERE IFNULL(liquidity_added, 0) = 0
+       AND (
+         IFNULL(pair_address, '') != ''
+         OR IFNULL(pair_created_at, 0) > 0
+         OR IFNULL(peak_liquidity_usd, 0) > 0
+         OR liquidity_usd IS NOT NULL
+         OR address IN (SELECT token_address FROM token_pairs)
+       )`,
+  ).run();
+  db.prepare(
+    "INSERT INTO settings(key, value) VALUES('liquidityAddedReady', '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
+  ).run();
+}
 for (const [name, definition] of [
   ["profit_wei", "TEXT"],
   ["profit_buys", "INTEGER"],
@@ -1297,6 +1319,7 @@ export function recordFunding({ competitorId, deployer, funder, txHash, blockNum
      VALUES(?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(competitor_id, tx_hash, deployer) DO NOTHING`,
   ).run(competitorId, deployer, funder, txHash, blockNumber, timestamp, valueWei, kind);
+  db.prepare("INSERT OR IGNORE INTO deployer_rivals(deployer, competitor_id) VALUES(?, ?)").run(deployer, competitorId);
 
   const existing = db.prepare("SELECT status, first_funded_at FROM deployers WHERE address = ?").get(deployer);
   if (!existing) {
@@ -1320,8 +1343,8 @@ export function listLaunchWatchers() {
     .prepare(
       `SELECT d.address, c.label, c.id AS competitor_id
        FROM deployers d
-       JOIN fundings f ON f.deployer = d.address
-       JOIN competitors c ON c.id = f.competitor_id AND c.enabled = 1
+       JOIN deployer_rivals r ON r.deployer = d.address
+       JOIN competitors c ON c.id = r.competitor_id AND c.enabled = 1
        WHERE d.status IN ('waiting', 'queued', 'launched', 'drained')
        GROUP BY d.address`,
     )
@@ -1795,11 +1818,11 @@ function rivalDeployerSql(alias = "") {
   const column = alias ? `${alias}.deployer` : "deployer";
   return `(
     ${column} IN (SELECT address FROM competitors WHERE enabled = 1)
-    OR ${column} IN (
-      SELECT d.address FROM deployers d
-      JOIN fundings f ON f.deployer = d.address
-      JOIN competitors c ON c.id = f.competitor_id AND c.enabled = 1
-      WHERE d.status != 'ignored'
+    OR EXISTS (
+      SELECT 1 FROM deployer_rivals r
+      JOIN competitors c ON c.id = r.competitor_id AND c.enabled = 1
+      JOIN deployers d ON d.address = r.deployer AND d.status != 'ignored'
+      WHERE r.deployer = ${column}
     )
   )`;
 }
@@ -2382,11 +2405,16 @@ export function countTokensForDeployer(address) {
 
 export function pruneLargeFundings(maxWei) {
   const limit = BigInt(maxWei);
-  const rows = db.prepare("SELECT id, deployer, value_wei FROM fundings").all();
+  const rows = db.prepare("SELECT id, competitor_id, deployer, value_wei FROM fundings").all();
   const remove = db.prepare("DELETE FROM fundings WHERE id = ?");
+  const dropPair = db.prepare("DELETE FROM deployer_rivals WHERE deployer = ? AND competitor_id = ?");
+  const pairLeft = db.prepare("SELECT 1 AS ok FROM fundings WHERE competitor_id = ? AND deployer = ? LIMIT 1");
   for (const row of rows) {
     if (BigInt(row.value_wei) <= limit) continue;
-    if (countTokensForDeployer(row.deployer) === 0) remove.run(row.id);
+    if (countTokensForDeployer(row.deployer) === 0) {
+      remove.run(row.id);
+      if (!pairLeft.get(row.competitor_id, row.deployer)) dropPair.run(row.deployer, row.competitor_id);
+    }
   }
   const orphans = db
     .prepare(
@@ -2396,7 +2424,11 @@ export function pruneLargeFundings(maxWei) {
     )
     .all();
   const removeDeployer = db.prepare("DELETE FROM deployers WHERE address = ?");
-  for (const row of orphans) removeDeployer.run(row.address);
+  const dropDeployerPairs = db.prepare("DELETE FROM deployer_rivals WHERE deployer = ?");
+  for (const row of orphans) {
+    dropDeployerPairs.run(row.address);
+    removeDeployer.run(row.address);
+  }
 }
 
 export function addEvent({ kind, message, competitorId, address }) {
@@ -2479,39 +2511,44 @@ function fundingsFor(addresses) {
 let snapshotCountCache = null;
 
 function loadSnapshotCounts() {
-  if (snapshotCountCache && Date.now() - snapshotCountCache.at < 20000) return snapshotCountCache;
-  const deployerStatus = rowsByKey(
-    db
-      .prepare(
-        `SELECT competitor_id, status, COUNT(*) AS n
-         FROM (
-           SELECT f.competitor_id, d.address, d.status
-           FROM fundings f JOIN deployers d ON d.address = f.deployer
-           GROUP BY f.competitor_id, d.address
-         )
-         GROUP BY competitor_id, status`,
-      )
-      .all(),
-    "competitor_id",
-  );
-  const tokenStatus = rowsByKey(
-    db
-      .prepare(
-        `SELECT f.competitor_id, t.status, COUNT(DISTINCT t.address) AS n
-         FROM fundings f JOIN tokens t ON t.deployer = f.deployer
-         GROUP BY f.competitor_id, t.status`,
-      )
-      .all(),
-    "competitor_id",
-  );
-  const trackedByRival = new Map(
-    db
-      .prepare("SELECT competitor_id, COUNT(DISTINCT deployer) AS n FROM fundings GROUP BY competitor_id")
-      .all()
-      .map((row) => [row.competitor_id, Number(row.n)]),
-  );
-  snapshotCountCache = { at: Date.now(), deployerStatus, tokenStatus, trackedByRival };
+  if (snapshotCountCache && Date.now() - snapshotCountCache.at < 5000) return snapshotCountCache;
+  let saved = null;
+  try {
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'rivalCountCache'").get();
+    saved = row ? JSON.parse(row.value) : null;
+  } catch {
+    saved = null;
+  }
+  snapshotCountCache = {
+    at: Date.now(),
+    deployerStatus: rowsByKey(saved?.deployers || [], "competitor_id"),
+    tokenStatus: rowsByKey(saved?.tokens || [], "competitor_id"),
+    trackedByRival: new Map((saved?.tracked || []).map((row) => [row.competitor_id, Number(row.n)])),
+  };
   return snapshotCountCache;
+}
+
+export function refreshRivalCounts() {
+  const deployers = db
+    .prepare(
+      `SELECT r.competitor_id, d.status, COUNT(*) AS n
+       FROM deployer_rivals r
+       JOIN deployers d ON d.address = r.deployer
+       GROUP BY r.competitor_id, d.status`,
+    )
+    .all();
+  const tokens = db
+    .prepare(
+      `SELECT r.competitor_id, t.status, COUNT(*) AS n
+       FROM tokens t
+       JOIN deployer_rivals r ON r.deployer = t.deployer
+       GROUP BY r.competitor_id, t.status`,
+    )
+    .all();
+  const tracked = db.prepare("SELECT competitor_id, COUNT(*) AS n FROM deployer_rivals GROUP BY competitor_id").all();
+  db.prepare(
+    "INSERT INTO settings(key, value) VALUES('rivalCountCache', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+  ).run(JSON.stringify({ deployers, tokens, tracked }));
 }
 
 export function listSolRivals() {

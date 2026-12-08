@@ -23,6 +23,7 @@ import {
   swapTargetCounts,
 } from "./db.js";
 import { beginIncomeBaseline, finishIncomeBaseline, noteIncome } from "./income.js";
+import { parentPort, Worker } from "node:worker_threads";
 import { nowSec, sleep } from "./util.js";
 
 const READ_RPCS = ["https://rpc.mevblocker.io", "https://rpc.flashbots.net", "https://eth.drpc.org"];
@@ -624,12 +625,14 @@ async function repairOneSetup() {
   return true;
 }
 
-function recomputeProfits() {
+async function recomputeProfits() {
   beginIncomeBaseline();
   try {
     const tokens = listStoredProfits();
-    for (const token of tokens) {
+    for (let index = 0; index < tokens.length; index += 1) {
+      const token = tokens[index];
       writeTotals(token, Number(token.profit_block) || 0, Boolean(token.profit_checked_at));
+      if (index % 20 === 19) await sleep(0);
     }
     console.log("profit initial buys", tokens.length);
   } finally {
@@ -658,29 +661,37 @@ async function repairCreationSwaps() {
   }
 }
 
+async function runProfitWatch() {
+  console.log("Token profit is calculated apart from launch detection");
+  try {
+    await recomputeProfits();
+  } catch (error) {
+    console.error("profit initial buys", error.message);
+  }
+  try {
+    await repairCreationSwaps();
+  } catch (error) {
+    console.error("profit repair", error.message);
+  }
+  while (true) {
+    try {
+      await step();
+    } catch (error) {
+      console.error("profit", error.message);
+      await sleep(limited(error) ? 15000 : 5000);
+    }
+  }
+}
+
 export function startProfitWatch() {
   if (started) return;
   started = true;
-  const loop = async () => {
-    console.log("Token profit is calculated apart from launch detection");
-    try {
-      recomputeProfits();
-    } catch (error) {
-      console.error("profit initial buys", error.message);
-    }
-    try {
-      await repairCreationSwaps();
-    } catch (error) {
-      console.error("profit repair", error.message);
-    }
-    while (true) {
-      try {
-        await step();
-      } catch (error) {
-        console.error("profit", error.message);
-        await sleep(limited(error) ? 15000 : 5000);
-      }
-    }
-  };
-  loop();
+  const worker = new Worker(new URL("./profit.js", import.meta.url));
+  worker.on("error", (error) => console.error("profit watch", error.message));
+  worker.on("exit", (code) => {
+    started = false;
+    if (code !== 0) setTimeout(() => startProfitWatch(), 2000);
+  });
 }
+
+if (parentPort) runProfitWatch();

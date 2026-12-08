@@ -1,5 +1,6 @@
 import express from "express";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
 import {
   createBuyer,
@@ -64,8 +65,12 @@ function publicSnapshot() {
   return { ...data, scan };
 }
 
+let snapshotCache = null;
+
 app.get("/api/snapshot", (_req, res) => {
-  res.json(publicSnapshot());
+  const now = Date.now();
+  if (!snapshotCache || now - snapshotCache.at > 1500) snapshotCache = { at: now, body: publicSnapshot() };
+  res.json(snapshotCache.body);
 });
 
 app.get("/api/tokens/:address/story", (req, res) => {
@@ -735,6 +740,14 @@ app.use("/api", (_req, res) => {
   res.status(404).json({ error: "Not found" });
 });
 
+function startCountWatch() {
+  const worker = new Worker(new URL("./count-watch.js", import.meta.url));
+  worker.on("error", (error) => console.error("rival counts", error.message));
+  worker.on("exit", (code) => {
+    if (code !== 0) setTimeout(startCountWatch, 2000);
+  });
+}
+
 const port = Number(process.env.PORT) || 4177;
 app.listen(port, "127.0.0.1", () => {
   console.log(`Rival Tracker running at http://127.0.0.1:${port}`);
@@ -748,6 +761,7 @@ app.listen(port, "127.0.0.1", () => {
   startTrendWatch();
   startReportWatch();
   repairTokenLaunches().catch((error) => console.error("launch time", error.message));
+  startCountWatch();
   startTelegramInbox();
   startActivityInbox();
   startTrendInbox();
