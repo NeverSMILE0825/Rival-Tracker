@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { execFile, spawn } from "node:child_process";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { listPendingGmgnAlerts, listTokensForAth, listTokensForGmgn, markGmgnAlerted, releaseGmgnAlert, saveTokenAth, saveTokenGmgn } from "./db.js";
@@ -66,8 +66,30 @@ async function debuggerTargets() {
   return response.json();
 }
 
+function profileChromeRunning() {
+  const needle = profile.replaceAll("'", "''");
+  const command = `$hit = Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" | Where-Object { $_.CommandLine -like '*${needle}*' -and $_.CommandLine -notlike '*--type=*' }; if ($hit) { exit 0 } else { exit 1 }`;
+  return new Promise((resolve) => {
+    execFile("powershell.exe", ["-NoProfile", "-Command", command], { timeout: 15000, windowsHide: true }, (error) => resolve(!error));
+  });
+}
+
+function rememberOneTab() {
+  const prefsPath = path.join(profile, "Default", "Preferences");
+  try {
+    const prefs = JSON.parse(readFileSync(prefsPath, "utf8"));
+    prefs.session = { ...(prefs.session || {}), restore_on_startup: 5, startup_urls: ["https://gmgn.ai/"] };
+    prefs.profile = { ...(prefs.profile || {}), exit_type: "Normal" };
+    writeFileSync(prefsPath, JSON.stringify(prefs));
+  } catch {
+    // A missing profile still starts from the launch address.
+  }
+  rmSync(path.join(profile, "Default", "Sessions"), { recursive: true, force: true });
+}
+
 function launchChrome() {
   mkdirSync(profile, { recursive: true });
+  rememberOneTab();
   const child = spawn(
     chromePath,
     [
@@ -75,7 +97,21 @@ function launchChrome() {
       `--user-data-dir=${profile}`,
       "--no-first-run",
       "--no-default-browser-check",
+      "--disable-session-crashed-bubble",
+      "--hide-crash-restore-bubble",
       "--disable-blink-features=AutomationControlled",
+      "--disable-extensions",
+      "--disable-component-extensions-with-background-pages",
+      "--disable-background-networking",
+      "--disable-sync",
+      "--disable-translate",
+      "--disable-default-apps",
+      "--disable-domain-reliability",
+      "--disable-breakpad",
+      "--mute-audio",
+      "--no-pings",
+      "--renderer-process-limit=2",
+      "--disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints",
       "--window-position=-2400,-2400",
       "--window-size=900,700",
       "https://gmgn.ai/",
@@ -85,16 +121,48 @@ function launchChrome() {
   child.unref();
 }
 
+async function closeExtraPages(targets) {
+  const pages = (targets || []).filter((target) => target.type === "page" && target.id);
+  const keep = pages.find((target) => String(target.url || "").includes("gmgn.ai")) || pages[0];
+  if (!keep || pages.length < 2) return;
+  const extra = pages.filter((target) => target.id !== keep.id);
+  for (let index = 0; index < extra.length; index += 8) {
+    await Promise.all(extra.slice(index, index + 8).map((target) => (
+      fetch(`http://127.0.0.1:${port}/json/close/${target.id}`, { signal: AbortSignal.timeout(2000) }).catch(() => {})
+    )));
+  }
+}
+
 async function ensureChrome() {
   try {
-    return await debuggerTargets();
+    const targets = await debuggerTargets();
+    if (targets.filter((target) => target.type === "page").length > 1) {
+      await closeExtraPages(targets);
+      return debuggerTargets();
+    }
+    return targets;
   } catch {
+    if (await profileChromeRunning()) {
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        await sleep(500);
+        try {
+          const targets = await debuggerTargets();
+          await closeExtraPages(targets);
+          return debuggerTargets();
+        } catch {
+          // The open browser is busy. Another launch would only add a tab.
+        }
+      }
+      throw new Error("GMGN browser is open but not answering");
+    }
     launchChrome();
   }
   for (let attempt = 0; attempt < 20; attempt += 1) {
     await sleep(400);
     try {
-      return await debuggerTargets();
+      const targets = await debuggerTargets();
+      await closeExtraPages(targets);
+      return debuggerTargets();
     } catch {
       // Chrome is still starting.
     }
