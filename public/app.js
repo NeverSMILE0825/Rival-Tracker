@@ -515,7 +515,7 @@ function paintView() {
     state.buyerFilter,
     (state.data.buyers || []).map((buyer) => `${buyer.id}:${buyer.label}:${buyer.address}:${Number(buyer.enabled) === 0 ? 0 : 1}`).join(","),
     (state.data.competitors || []).map((rival) => `${rival.id}:${Number(rival.enabled) === 0 ? 0 : 1}:${rival.waiting}:${rival.queued}:${rival.live}:${rival.thin}:${rival.rugged}:${rival.unlisted}:${rival.penalties || 0}:${rival.tokens}:${rival.day?.launches || 0}`).join(","),
-    (state.data.penalties || []).map((row) => `${row.chain}:${row.address}:${row.status}:${row.paid_at || 0}`).join(","),
+    (state.data.penalties || []).map((row) => `${row.chain}:${row.address}:${row.status}:${row.paid_at || 0}:${row.rival_id || ""}:${row.competitor_id || ""}`).join(","),
     state.listPage?.key || "",
     state.listPage?.total || 0,
     (state.data.telegramChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
@@ -859,19 +859,19 @@ function viewSolRivals() {
       <div class="table-scroll">
         <table>
           <colgroup>
-            <col style="width:15%" /><col style="width:10%" /><col style="width:6%" /><col style="width:6%" />
+            <col style="width:15%" /><col style="width:10%" /><col style="width:7%" /><col style="width:6%" />
             <col style="width:6%" /><col style="width:6%" /><col style="width:6%" /><col style="width:6%" />
-            <col style="width:8%" /><col style="width:16%" /><col style="width:15%" />
+            <col style="width:7%" /><col style="width:16%" /><col style="width:15%" />
           </colgroup>
           <thead>
             <tr>
               <th>Rival</th>
               <th>Watch</th>
+              <th class="num" title="This rival's tokens with a Dexscreener order rejected, on hold, or still unpublished">Penalty</th>
               <th class="num" title="Market cap $20K or more">Live</th>
               <th class="num" title="Market cap $3K up to $20K">Thin</th>
               <th class="num" title="Market cap under $3K">Rugged</th>
               <th class="num" title="No market cap yet">No pool</th>
-              <th class="num" title="Dexscreener orders rejected, on hold, or still unpublished">Penalty</th>
               <th class="num">Tokens</th>
               <th class="num">24h</th>
               <th>Latest</th>
@@ -951,11 +951,11 @@ function solRivalRow(rival) {
       </div>
     </td>
     <td>${solWatchCell(rival)}</td>
+    <td class="num penalty">${solCount(rival, "penalty", rival.penalties, "This rival's tokens with a Dexscreener order rejected, on hold, or still unpublished")}</td>
     <td class="num live">${solCount(rival, "live", stats.live, "Live tokens, market cap $20K or more")}</td>
     <td class="num thin">${solCount(rival, "thin", stats.thin, "Thin tokens, market cap $3K up to $20K")}</td>
     <td class="num rug">${solCount(rival, "rugged", stats.rugged, "Rugged tokens, market cap under $3K")}</td>
     <td class="num">${solCount(rival, "unlisted", stats.unlisted, "Tokens with no market cap yet")}</td>
-    <td class="num penalty">${solCount(rival, "penalty", rival.penalties, "Dexscreener orders rejected, on hold, or still unpublished")}</td>
     <td class="num">${solCount(rival, "all", stats.tokens, tokenTitle)}</td>
     <td class="num">${solDayCell(stats)}</td>
     <td>${solLatestCell(rival, stats.latest)}</td>
@@ -1575,7 +1575,7 @@ function tokenHint() {
 function penaltyView(chain) {
   const query = state.query.trim().toLowerCase();
   const sort = state.sort.tokens || {};
-  const keys = ["symbol", "detected", "paid", "order_type", "status", "reason"];
+  const keys = ["symbol", "rival", "detected", "paid", "order_type", "status", "reason"];
   const key = keys.includes(sort.key) ? sort.key : "detected";
   const dir = sort.key === key && sort.dir === "asc" ? 1 : -1;
   const rows = (state.data?.penalties || [])
@@ -1586,6 +1586,7 @@ function penaltyView(chain) {
     .filter((row) => !query || `${row.symbol} ${row.name} ${row.address} ${row.reason}`.toLowerCase().includes(query))
     .map((row) => ({
       ...row,
+      rival: penaltyRivalLabel(row),
       detected: Number(row.detected_at) || 0,
       paid: Number(row.paid_at) || 0,
     }))
@@ -1597,12 +1598,13 @@ function penaltyView(chain) {
     });
   return dataTable(
     [
-      { label: "Token", key: "symbol", type: "text", width: "16%" },
-      { label: `Seen (${zoneLabel()})`, key: "detected", type: "number", width: "13%" },
-      { label: `Paid (${zoneLabel()})`, key: "paid", type: "number", width: "13%" },
-      { label: "Order", key: "order_type", type: "text", width: "12%" },
-      { label: "State", key: "status", type: "text", width: "9%" },
-      { label: "Why", key: "reason", type: "text", width: "29%" },
+      { label: "Token", key: "symbol", type: "text", width: "14%" },
+      { label: "Rival", key: "rival", type: "text", width: "10%" },
+      { label: `Seen (${zoneLabel()})`, key: "detected", type: "number", width: "12%" },
+      { label: `Paid (${zoneLabel()})`, key: "paid", type: "number", width: "12%" },
+      { label: "Order", key: "order_type", type: "text", width: "11%" },
+      { label: "State", key: "status", type: "text", width: "8%" },
+      { label: "Why", key: "reason", type: "text", width: "25%" },
       { label: "Links", plain: true, width: "8%" },
     ],
     rows,
@@ -1610,6 +1612,15 @@ function penaltyView(chain) {
     "No penalties in this view",
     "Paid token-info orders that Dexscreener rejects or holds show up here, for every Ethereum and Solana token, not only rivals.",
   );
+}
+
+function penaltyRivalLabel(row) {
+  if (row.chain === "solana") {
+    const rival = (state.data.solana?.rivals || []).find((item) => String(item.id) === String(row.rival_id));
+    return rival?.label || "";
+  }
+  const rival = (state.data.competitors || []).find((item) => String(item.id) === String(row.competitor_id));
+  return rival?.label || "";
 }
 
 function penaltyOrderLabel(type) {
@@ -1633,6 +1644,7 @@ function penaltyRow(row) {
   const href = `https://dexscreener.com/${row.chain}/${address}`;
   return `<tr class="penalty-row">
     <td class="token-cell"><b>${esc(row.symbol || "—")}</b><span class="token-name">${esc(row.name || short)}</span></td>
+    <td>${esc(row.rival || "—")}</td>
     <td>${formatKst(row.detected_at)}</td>
     <td>${row.paid_at ? formatKst(row.paid_at) : "—"}</td>
     <td>${esc(penaltyOrderLabel(row.order_type))}</td>
