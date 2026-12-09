@@ -3027,17 +3027,33 @@ export function listSolTokenMints() {
 }
 
 const DEX_PENALTY_STATUSES = new Set(["rejected", "on-hold"]);
+const DEX_STUCK_SEC = 20 * 60;
+
+function stuckPenaltyReason(paidAt, now) {
+  const minutes = Math.max(1, Math.round((now - paidAt) / 60));
+  return `Still processing ${minutes} min after payment. Dexscreener usually publishes within minutes, so this payment is held.`;
+}
+
+function openPenaltyWhere() {
+  return "cleared_at IS NULL AND (status IN ('rejected', 'on-hold') OR (status = 'processing' AND paid_at > 0 AND paid_at <= ?))";
+}
 
 export function noteDexPenalty(row) {
   const chain = String(row.chain || "");
   const address = chain === "ethereum" ? String(row.address || "").toLowerCase() : String(row.address || "");
   const orderType = String(row.orderType || "");
-  const status = String(row.status || "");
+  const status = String(row.status || "").toLowerCase();
   const paidAt = Number(row.paidAt) || 0;
   const now = nowSec();
   const penalty = DEX_PENALTY_STATUSES.has(status);
+  const known = chain === "ethereum"
+    ? db.prepare("SELECT symbol, name FROM tokens WHERE address = ?").get(address)
+    : db.prepare("SELECT symbol, name FROM sol_tokens WHERE address = ?").get(address);
+  const symbol = String(row.symbol || known?.symbol || "");
+  const name = String(row.name || known?.name || "");
+  const reason = String(row.reason || "") || (status === "processing" && paidAt && now - paidAt >= DEX_STUCK_SEC ? stuckPenaltyReason(paidAt, now) : "");
   const current = db
-    .prepare("SELECT id, status FROM dex_penalties WHERE chain = ? AND address = ? AND order_type = ? AND paid_at = ?")
+    .prepare("SELECT id, status, reason FROM dex_penalties WHERE chain = ? AND address = ? AND order_type = ? AND paid_at = ?")
     .get(chain, address, orderType, paidAt);
   if (!current) {
     const fresh = penalty && paidAt > 0 && now - paidAt <= 30 * 60;
@@ -3051,13 +3067,13 @@ export function noteDexPenalty(row) {
       .run(
         chain,
         address,
-        String(row.symbol || ""),
-        String(row.name || ""),
+        symbol,
+        name,
         orderType,
         status,
         paidAt,
         now,
-        String(row.reason || ""),
+        reason,
         row.liquidityUsd ?? null,
         row.marketCap ?? null,
         row.pairCreatedAt ?? null,
@@ -3067,11 +3083,15 @@ export function noteDexPenalty(row) {
     return { id: Number(info.lastInsertRowid), alert: fresh };
   }
   if (current.status === status) {
-    if (!penalty) db.prepare("UPDATE dex_penalties SET detected_at = ? WHERE id = ?").run(now, current.id);
+    if (status === "processing" && reason && reason !== current.reason) {
+      db.prepare("UPDATE dex_penalties SET reason = ?, detected_at = ? WHERE id = ?").run(reason, now, current.id);
+    } else if (!penalty) {
+      db.prepare("UPDATE dex_penalties SET detected_at = ? WHERE id = ?").run(now, current.id);
+    }
     return { id: current.id, alert: false };
   }
   const wasPenalty = DEX_PENALTY_STATUSES.has(current.status);
-  const became = penalty && !wasPenalty;
+  const became = penalty && !wasPenalty && paidAt > 0 && now - paidAt <= 30 * 60;
   const cleared = !penalty && wasPenalty;
   db.prepare(
     `UPDATE dex_penalties
@@ -3080,9 +3100,9 @@ export function noteDexPenalty(row) {
      WHERE id = ?`,
   ).run(
     status,
-    String(row.symbol || ""),
-    String(row.name || ""),
-    String(row.reason || ""),
+    symbol,
+    name,
+    reason || String(row.reason || ""),
     row.liquidityUsd ?? null,
     row.marketCap ?? null,
     row.pairCreatedAt ?? null,
@@ -3110,14 +3130,77 @@ export function dexHasApprovedInfo(chain, address) {
 }
 
 export function listDexWatchAddresses(limit = 4) {
-  return db
+  const open = db
     .prepare(
       `SELECT chain, address FROM dex_penalties
-       WHERE status IN ('processing', 'approved') AND detected_at < ?
-       ORDER BY detected_at ASC
+       WHERE cleared_at IS NULL AND status IN ('processing', 'on-hold', 'rejected') AND detected_at < ?
+       ORDER BY CASE status WHEN 'on-hold' THEN 0 WHEN 'rejected' THEN 1 ELSE 2 END, detected_at ASC
        LIMIT ?`,
     )
-    .all(nowSec() - 120, limit);
+    .all(nowSec() - 90, limit);
+  if (open.length >= limit) return open;
+  const seen = new Set(open.map((row) => `${row.chain}:${row.address}`));
+  const unsettled = db
+    .prepare(
+      `SELECT chain, address FROM (
+         SELECT 'ethereum' AS chain, lower(token_address) AS address, MAX(paid_at) AS paid_at
+         FROM token_paid
+         WHERE source = 'dexscreener'
+           AND kind IN ('tokenProfile', 'communityTakeover', 'tokenAd', 'trendingBarAd')
+           AND (detail LIKE '%on-hold%' OR detail LIKE '%rejected%' OR detail LIKE '%processing%')
+         GROUP BY lower(token_address)
+         UNION ALL
+         SELECT 'solana' AS chain, token_address AS address, MAX(paid_at) AS paid_at
+         FROM sol_paid
+         WHERE source = 'dexscreener'
+           AND kind IN ('tokenProfile', 'communityTakeover', 'tokenAd', 'trendingBarAd')
+           AND (detail LIKE '%on-hold%' OR detail LIKE '%rejected%' OR detail LIKE '%processing%')
+         GROUP BY token_address
+       )
+       ORDER BY paid_at DESC
+       LIMIT ?`,
+    )
+    .all(limit * 4);
+  for (const row of unsettled) {
+    if (open.length >= limit) break;
+    const key = `${row.chain}:${row.address}`;
+    if (seen.has(key)) continue;
+    const recorded = db
+      .prepare("SELECT status FROM dex_penalties WHERE chain = ? AND address = ? ORDER BY paid_at DESC LIMIT 1")
+      .get(row.chain, row.address);
+    if (recorded && recorded.status === "approved") continue;
+    seen.add(key);
+    open.push({ chain: row.chain, address: row.address });
+  }
+  return open;
+}
+
+export function dexPenaltyCounts() {
+  const cutoff = nowSec() - DEX_STUCK_SEC;
+  const where = openPenaltyWhere();
+  const solana = db
+    .prepare(
+      `SELECT t.rival_id AS id, COUNT(DISTINCT p.address) AS n
+       FROM dex_penalties p
+       JOIN sol_tokens t ON t.address = p.address
+       WHERE p.chain = 'solana' AND ${where}
+       GROUP BY t.rival_id`,
+    )
+    .all(cutoff);
+  const ethereum = db
+    .prepare(
+      `SELECT r.competitor_id AS id, COUNT(DISTINCT p.address) AS n
+       FROM dex_penalties p
+       JOIN tokens t ON lower(t.address) = p.address
+       JOIN deployer_rivals r ON r.deployer = t.deployer
+       WHERE p.chain = 'ethereum' AND ${where}
+       GROUP BY r.competitor_id`,
+    )
+    .all(cutoff);
+  return {
+    solana: new Map(solana.map((row) => [row.id, Number(row.n) || 0])),
+    ethereum: new Map(ethereum.map((row) => [row.id, Number(row.n) || 0])),
+  };
 }
 
 export function listPendingDexPenalties() {
@@ -3139,16 +3222,21 @@ export function releaseDexPenalty(id) {
 }
 
 export function listDexPenalties() {
+  const cutoff = nowSec() - DEX_STUCK_SEC;
   return db
     .prepare(
       `SELECT id, chain, address, symbol, name, order_type, status, paid_at, detected_at, reason,
-              liquidity_usd, market_cap, hidden
+              liquidity_usd, market_cap, hidden,
+              (SELECT r.competitor_id FROM tokens t
+                JOIN deployer_rivals r ON r.deployer = t.deployer
+                WHERE lower(t.address) = dex_penalties.address LIMIT 1) AS competitor_id,
+              (SELECT t.rival_id FROM sol_tokens t WHERE t.address = dex_penalties.address) AS rival_id
        FROM dex_penalties
-       WHERE status IN ('rejected', 'on-hold') AND cleared_at IS NULL
+       WHERE ${openPenaltyWhere()}
        ORDER BY detected_at DESC
        LIMIT 200`,
     )
-    .all();
+    .all(cutoff);
 }
 
 export function listRecentSolMints(since) {
@@ -3230,6 +3318,7 @@ export function solSnapshot() {
       .all()
       .map((row) => [row.rival_id, row]),
   );
+  const penalties = dexPenaltyCounts().solana;
   const paidRows = db.prepare("SELECT * FROM sol_paid ORDER BY paid_at DESC").all();
   const paidByToken = new Map();
   for (const payment of paidRows) {
@@ -3249,7 +3338,13 @@ export function solSnapshot() {
   return {
     rivals: rivals.map((rival) => {
       const count = counts.get(rival.id) || {};
-      return { ...rival, tokens: count.n || 0, lastLaunch: count.last_launch || 0, devs: devsByRival.get(rival.id) || [] };
+      return {
+        ...rival,
+        tokens: count.n || 0,
+        lastLaunch: count.last_launch || 0,
+        devs: devsByRival.get(rival.id) || [],
+        penalties: penalties.get(rival.id) || 0,
+      };
     }),
     tokens,
   };
@@ -3258,6 +3353,7 @@ export function solSnapshot() {
 export function snapshot() {
   const { deployerStatus, tokenStatus, trackedByRival } = loadSnapshotCounts();
   const dayboard = new Map(rivalDayboard().map((row) => [row.id, row]));
+  const penalties = dexPenaltyCounts().ethereum;
   const competitors = listCompetitors().map((competitor) => {
     const wallets = deployerStatus.get(competitor.id) || {};
     const launched = tokenStatus.get(competitor.id) || {};
@@ -3271,6 +3367,7 @@ export function snapshot() {
       rugged: launched.rugged || 0,
       unlisted: launched.unlisted || 0,
       tokens,
+      penalties: penalties.get(competitor.id) || 0,
       tracked: trackedByRival.get(competitor.id) || 0,
       day: dayboard.get(competitor.id) || { launches: 0, paid: 0, gap: null, hour: null },
     };

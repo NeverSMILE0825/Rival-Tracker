@@ -463,7 +463,9 @@ body[data-route="rivals"] .rival-board .table-scroll { overflow-x: hidden; }
 .rival-board td.queue { color: var(--blue); }
 .rival-board td.live { color: var(--green); }
 .rival-board td.thin { color: var(--amber); }
-.rival-board td.rug { color: var(--red); }
+.rival-board td.rug, .rival-board td.penalty { color: var(--red); }
+.rival-board .board-num { display: block; width: 100%; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 750; text-align: right; cursor: pointer; font-variant-numeric: tabular-nums; }
+.rival-board .board-num:hover { color: var(--lime); }
 td.num.up { color: var(--green); }
 td.num.down { color: var(--red); }
 .rival-board .scan-cell { display: flex; flex-direction: column; gap: 4px; min-width: 0; }

@@ -6,6 +6,7 @@ import {
   listUnalertedPaid,
   markPaidAlerted,
   releasePaidAlert,
+  noteDexPenalty,
   savePaid,
   saveSettings,
   setTokenBanner,
@@ -175,6 +176,20 @@ function unixTime(value) {
   return number > 1e12 ? Math.floor(number / 1000) : Math.floor(number);
 }
 
+const PENALTY_ORDERS = new Set(["tokenprofile", "communitytakeover", "tokenad", "trendingbarad"]);
+
+function rememberDexOrder(chain, address, order, status) {
+  const kind = String(order.type || "");
+  if (!PENALTY_ORDERS.has(kind.toLowerCase()) || !status || status === "cancelled") return;
+  noteDexPenalty({
+    chain,
+    address,
+    orderType: kind,
+    status,
+    paidAt: unixTime(order.paymentTimestamp),
+  });
+}
+
 function orderDetail(kind, status) {
   const labels = {
     tokenProfile: "Token info update",
@@ -220,6 +235,7 @@ async function syncOrders(address, baseline) {
   const boosts = Array.isArray(payload) ? [] : payload.boosts || [];
   for (const order of orders) {
     const status = String(order.status || "").toLowerCase();
+    rememberDexOrder("ethereum", address, order, status);
     if (status === "cancelled" || status === "rejected") continue;
     const paidAt = unixTime(order.paymentTimestamp);
     if (!paidAt) continue;

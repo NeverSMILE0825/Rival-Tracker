@@ -17,6 +17,7 @@ import {
   markSolPaidAlerted,
   markSolCapRugAlerted,
   markSolRugAlerted,
+  noteDexPenalty,
   markKnownSolDevLaunches,
   markSolDevLaunched,
   markSolSeen,
@@ -984,6 +985,20 @@ function unixTime(value) {
   return number > 1e12 ? Math.floor(number / 1000) : Math.floor(number);
 }
 
+const PENALTY_ORDERS = new Set(["tokenprofile", "communitytakeover", "tokenad", "trendingbarad"]);
+
+function rememberDexOrder(chain, address, order, status) {
+  const kind = String(order.type || "");
+  if (!PENALTY_ORDERS.has(kind.toLowerCase()) || !status || status === "cancelled") return;
+  noteDexPenalty({
+    chain,
+    address,
+    orderType: kind,
+    status,
+    paidAt: unixTime(order.paymentTimestamp),
+  });
+}
+
 function orderDetail(kind, status) {
   const label = ORDER_LABELS[kind] || kind;
   if (status && status !== "approved") return `${label} · ${status}`;
@@ -1005,6 +1020,7 @@ async function syncOrders(address, baseline) {
   let fresh = false;
   for (const order of orders) {
     const status = String(order.status || "").toLowerCase();
+    rememberDexOrder("solana", address, order, status);
     if (status === "cancelled" || status === "rejected") continue;
     const paidAt = unixTime(order.paymentTimestamp);
     if (!paidAt) continue;

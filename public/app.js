@@ -490,7 +490,7 @@ function paintView() {
     state.rivalChain,
     state.tokenChain,
     state.solRival || "all",
-    (state.data.solana?.rivals || []).map((rival) => `${rival.id}:${rival.label}:${Number(rival.enabled) === 0 ? 0 : 1}:${rival.tokens}:${rival.seen_at || 0}`).join(","),
+    (state.data.solana?.rivals || []).map((rival) => `${rival.id}:${rival.label}:${Number(rival.enabled) === 0 ? 0 : 1}:${rival.tokens}:${rival.penalties || 0}:${rival.seen_at || 0}`).join(","),
     (state.data.solana?.tokens || []).map((token) => `${token.address}:${token.market_cap || 0}:${token.status}:${token.launch_lamports || ""}:${token.rug_lamports || ""}:${(token.payments || []).length}`).join(","),
     state.etherscanMode,
     state.etherscanFileName,
@@ -514,7 +514,8 @@ function paintView() {
     state.trends?.at || 0,
     state.buyerFilter,
     (state.data.buyers || []).map((buyer) => `${buyer.id}:${buyer.label}:${buyer.address}:${Number(buyer.enabled) === 0 ? 0 : 1}`).join(","),
-    (state.data.competitors || []).map((rival) => `${rival.id}:${Number(rival.enabled) === 0 ? 0 : 1}:${rival.waiting}:${rival.queued}:${rival.live}:${rival.thin}:${rival.rugged}:${rival.unlisted}:${rival.tokens}:${rival.day?.launches || 0}`).join(","),
+    (state.data.competitors || []).map((rival) => `${rival.id}:${Number(rival.enabled) === 0 ? 0 : 1}:${rival.waiting}:${rival.queued}:${rival.live}:${rival.thin}:${rival.rugged}:${rival.unlisted}:${rival.penalties || 0}:${rival.tokens}:${rival.day?.launches || 0}`).join(","),
+    (state.data.penalties || []).map((row) => `${row.chain}:${row.address}:${row.status}:${row.paid_at || 0}`).join(","),
     state.listPage?.key || "",
     state.listPage?.total || 0,
     (state.data.telegramChats || []).map((chat) => `${chat.name}:${chat.username || ""}`).join(","),
@@ -858,9 +859,9 @@ function viewSolRivals() {
       <div class="table-scroll">
         <table>
           <colgroup>
-            <col style="width:16%" /><col style="width:11%" /><col style="width:6%" /><col style="width:6%" />
-            <col style="width:7%" /><col style="width:7%" /><col style="width:7%" /><col style="width:9%" />
-            <col style="width:16%" /><col style="width:15%" />
+            <col style="width:15%" /><col style="width:10%" /><col style="width:6%" /><col style="width:6%" />
+            <col style="width:6%" /><col style="width:6%" /><col style="width:6%" /><col style="width:6%" />
+            <col style="width:8%" /><col style="width:16%" /><col style="width:15%" />
           </colgroup>
           <thead>
             <tr>
@@ -870,6 +871,7 @@ function viewSolRivals() {
               <th class="num" title="Market cap $3K up to $20K">Thin</th>
               <th class="num" title="Market cap under $3K">Rugged</th>
               <th class="num" title="No market cap yet">No pool</th>
+              <th class="num" title="Dexscreener orders rejected, on hold, or still unpublished">Penalty</th>
               <th class="num">Tokens</th>
               <th class="num">24h</th>
               <th>Latest</th>
@@ -877,7 +879,7 @@ function viewSolRivals() {
             </tr>
           </thead>
           <tbody>
-            ${rivals.length ? rivals.map(solRivalRow).join("") : `<tr><td colspan="10"><div class="empty"><h3>No Solana rivals yet</h3><p>Add a dev wallet. New launches, paid updates, and rugs show up here.</p></div></td></tr>`}
+            ${rivals.length ? rivals.map(solRivalRow).join("") : `<tr><td colspan="11"><div class="empty"><h3>No Solana rivals yet</h3><p>Add a dev wallet. New launches, paid updates, and rugs show up here.</p></div></td></tr>`}
           </tbody>
         </table>
       </div>
@@ -953,6 +955,7 @@ function solRivalRow(rival) {
     <td class="num thin">${solCount(rival, "thin", stats.thin, "Thin tokens, market cap $3K up to $20K")}</td>
     <td class="num rug">${solCount(rival, "rugged", stats.rugged, "Rugged tokens, market cap under $3K")}</td>
     <td class="num">${solCount(rival, "unlisted", stats.unlisted, "Tokens with no market cap yet")}</td>
+    <td class="num penalty">${solCount(rival, "penalty", rival.penalties, "Dexscreener orders rejected, on hold, or still unpublished")}</td>
     <td class="num">${solCount(rival, "all", stats.tokens, tokenTitle)}</td>
     <td class="num">${solDayCell(stats)}</td>
     <td>${solLatestCell(rival, stats.latest)}</td>
@@ -1577,6 +1580,9 @@ function penaltyView(chain) {
   const dir = sort.key === key && sort.dir === "asc" ? 1 : -1;
   const rows = (state.data?.penalties || [])
     .filter((row) => row.chain === chain)
+    .filter((row) => chain === "solana"
+      ? state.solRival === "all" || !state.solRival || String(row.rival_id) === String(state.solRival)
+      : state.rival === "all" || !state.rival || String(row.competitor_id) === String(state.rival))
     .filter((row) => !query || `${row.symbol} ${row.name} ${row.address} ${row.reason}`.toLowerCase().includes(query))
     .map((row) => ({
       ...row,
@@ -1609,11 +1615,19 @@ function penaltyView(chain) {
 function penaltyOrderLabel(type) {
   if (type === "tokenProfile") return "Token info";
   if (type === "communityTakeover") return "Takeover";
+  if (type === "tokenAd") return "Token ad";
+  if (type === "trendingBarAd") return "Trending bar";
   return type || "—";
 }
 
+function penaltyStateLabel(status) {
+  if (status === "on-hold") return "On hold";
+  if (status === "processing") return "Held";
+  return "Rejected";
+}
+
 function penaltyRow(row) {
-  const held = row.status === "on-hold";
+  const held = row.status === "on-hold" || row.status === "processing";
   const address = String(row.address || "");
   const short = address.length > 12 ? `${address.slice(0, 6)}…${address.slice(-4)}` : address;
   const href = `https://dexscreener.com/${row.chain}/${address}`;
@@ -1622,7 +1636,7 @@ function penaltyRow(row) {
     <td>${formatKst(row.detected_at)}</td>
     <td>${row.paid_at ? formatKst(row.paid_at) : "—"}</td>
     <td>${esc(penaltyOrderLabel(row.order_type))}</td>
-    <td><span class="pill ${held ? "thin" : "rugged"}">${held ? "On hold" : "Penalty"}</span></td>
+    <td><span class="pill ${held ? "thin" : "rugged"}">${esc(penaltyStateLabel(row.status))}</span></td>
     <td class="penalty-why">${esc(row.reason || "")}</td>
     <td class="links"><a class="link-pill" href="${esc(href)}" target="_blank" rel="noreferrer">Dex</a></td>
   </tr>`;
@@ -1930,9 +1944,9 @@ function viewRivals() {
       <div class="table-scroll">
         <table>
           <colgroup>
-            <col style="width:16%" /><col style="width:8%" /><col style="width:8%" /><col style="width:7%" />
-            <col style="width:7%" /><col style="width:8%" /><col style="width:8%" /><col style="width:9%" />
-            <col style="width:13%" /><col style="width:16%" />
+            <col style="width:15%" /><col style="width:7%" /><col style="width:7%" /><col style="width:6%" />
+            <col style="width:6%" /><col style="width:7%" /><col style="width:7%" /><col style="width:7%" />
+            <col style="width:8%" /><col style="width:14%" /><col style="width:16%" />
           </colgroup>
           <thead>
             <tr>
@@ -1942,6 +1956,7 @@ function viewRivals() {
               <th class="num">Live</th>
               <th class="num">Thin</th>
               <th class="num">Rugged</th>
+              <th class="num" title="Dexscreener orders rejected, on hold, or still unpublished">Penalty</th>
               <th class="num">Tokens</th>
               <th class="num">24h</th>
               <th>Scan</th>
@@ -1949,7 +1964,7 @@ function viewRivals() {
             </tr>
           </thead>
           <tbody>
-            ${rivals.length ? rivals.map(rivalRow).join("") : `<tr><td colspan="10"><div class="empty"><h3>No Ethereum rivals yet</h3><p>Add a wallet to follow its funded deployers and launches.</p></div></td></tr>`}
+            ${rivals.length ? rivals.map(rivalRow).join("") : `<tr><td colspan="11"><div class="empty"><h3>No Ethereum rivals yet</h3><p>Add a wallet to follow its funded deployers and launches.</p></div></td></tr>`}
           </tbody>
         </table>
       </div>
@@ -1996,6 +2011,7 @@ function rivalRow(rival) {
     <td class="num live">${esc(Number(rival.live || 0).toLocaleString())}</td>
     <td class="num thin">${esc(Number(rival.thin || 0).toLocaleString())}</td>
     <td class="num rug">${esc(Number(rival.rugged || 0).toLocaleString())}</td>
+    <td class="num penalty"><button class="board-num" type="button" data-act="rival-penalties" data-id="${rival.id}" title="Dexscreener orders rejected, on hold, or still unpublished">${esc(Number(rival.penalties || 0).toLocaleString())}</button></td>
     <td class="num" title="${esc(tokenTitle)}">${esc(Number(rival.tokens || 0).toLocaleString())}</td>
     <td class="num">${dayCell(rival.day)}</td>
     <td>
@@ -6280,6 +6296,17 @@ async function onClick(event) {
   if (act === "add") {
     state.modal = { mode: "add", color: COLORS[0] };
     paintModal();
+    return;
+  }
+  if (act === "rival-penalties") {
+    state.tokenChain = "eth";
+    state.rival = button.dataset.id || "all";
+    state.tokenStatus = "penalty";
+    state.query = "";
+    state.pages.tokens = 1;
+    enterRoute("tokens");
+    location.hash = "/tokens";
+    paint();
     return;
   }
   if (act === "sol-rival-tokens") {

@@ -19,8 +19,9 @@ const FEEDS = [
   "https://api.dexscreener.com/ads/latest/v1",
   "https://api.dexscreener.com/token-boosts/latest/v1",
 ];
-const INFO_ORDERS = new Set(["tokenprofile", "communitytakeover"]);
+const INFO_ORDERS = new Set(["tokenprofile", "communitytakeover", "tokenad", "trendingbarad"]);
 const PENALTY_STATUSES = new Set(["rejected", "on-hold"]);
+const STUCK_SEC = 20 * 60;
 
 let started = false;
 const queue = [];
@@ -61,7 +62,7 @@ async function loop() {
 function enqueue(chain, address, priority = false) {
   const key = `${chain}:${address}`;
   const last = checked.get(key) || 0;
-  if (nowSec() - last < (priority ? 90 : 600)) return;
+  if (nowSec() - last < (priority ? 30 : 180)) return;
   if (queued.has(key)) return;
   queued.add(key);
   const job = { chain, address, key };
@@ -84,7 +85,7 @@ async function pullFeeds() {
         const chain = String(item?.chainId || "").toLowerCase();
         const address = String(item?.tokenAddress || "").trim();
         if ((chain !== "ethereum" && chain !== "solana") || !address) continue;
-        enqueue(chain, chain === "ethereum" ? address.toLowerCase() : address, true);
+        enqueue(chain, chain === "ethereum" ? address.toLowerCase() : address, false);
       }
     } catch (error) {
       console.error("penalty feed", error.message);
@@ -101,42 +102,54 @@ function rotateLocal() {
     if (eth.length) enqueue("ethereum", String(eth[ethCursor++ % eth.length]).toLowerCase());
     if (sol.length) enqueue("solana", sol[solCursor++ % sol.length]);
   }
-  for (const row of listDexWatchAddresses(4)) enqueue(row.chain, row.address);
+  for (const row of listDexWatchAddresses(6)) enqueue(row.chain, row.address, true);
+}
+
+function cool(job, seconds) {
+  checked.set(job.key, nowSec() - 180 + seconds);
 }
 
 async function inspect(job) {
-  checked.set(job.key, nowSec());
   let orders = [];
   try {
     const response = await fetch(`https://api.dexscreener.com/orders/v1/${job.chain}/${job.address}`, {
       signal: AbortSignal.timeout(12000),
     });
-    if (response.status === 429) {
-      checked.set(job.key, nowSec() - 60);
-      enqueue(job.chain, job.address, true);
-      await sleep(8000);
+    if (response.status === 429 || response.status === 403) {
+      cool(job, 90);
+      await sleep(20000);
       return;
     }
-    if (!response.ok) return;
-    const json = await response.json();
+    if (!response.ok) {
+      cool(job, 60);
+      return;
+    }
+    const json = await response.json().catch(() => null);
+    if (!json) {
+      cool(job, 60);
+      return;
+    }
     orders = Array.isArray(json) ? json : json.orders || [];
   } catch (error) {
+    cool(job, 60);
     console.error("penalty orders", error.message);
     return;
   }
+  checked.set(job.key, nowSec());
   const info = orders
+    .map((order) => ({ ...order, status: String(order?.status || "").toLowerCase() }))
     .filter((order) => INFO_ORDERS.has(String(order?.type || "").toLowerCase()))
     .filter((order) => order.status && order.status !== "cancelled")
     .sort((a, b) => unixTime(a.paymentTimestamp) - unixTime(b.paymentTimestamp));
   if (!info.length) return;
-  const penalized = info.some((order) => PENALTY_STATUSES.has(order.status));
+  const detectedAt = nowSec();
+  const penalized = info.some((order) => PENALTY_STATUSES.has(order.status) || (order.status === "processing" && detectedAt - unixTime(order.paymentTimestamp) >= STUCK_SEC));
   const pair = penalized ? await tokenPair(job.chain, job.address) : null;
   const hidden = penalized ? await missingFromSearch(job.chain, job.address) : false;
-  const detectedAt = nowSec();
   for (const order of info) {
     const paidAt = unixTime(order.paymentTimestamp);
     const status = String(order.status || "");
-    const penalty = PENALTY_STATUSES.has(status);
+    const penalty = PENALTY_STATUSES.has(status) || (status === "processing" && paidAt && detectedAt - paidAt >= STUCK_SEC);
     const hadApproved = penalty ? dexHasApprovedInfo(job.chain, job.address) : false;
     const facts = pairFacts(pair, detectedAt);
     noteDexPenalty({
@@ -178,7 +191,9 @@ function explain({ status, paidAt, detectedAt, hadApproved, hidden, poolAge, liq
   const wait = paidAt ? detectedAt - paidAt : 0;
   const minutes = Math.max(1, Math.round(wait / 60));
   const bits = [];
-  if (status === "rejected") {
+  if (status === "processing") {
+    bits.push(`Still processing ${minutes} min after payment. Dexscreener usually publishes within minutes, so this payment is held.`);
+  } else if (status === "rejected") {
     bits.push(
       wait > 0 && wait <= 10 * 60
         ? `Rejected ${minutes} min after payment. That speed is an automatic check.`
