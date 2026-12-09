@@ -3034,8 +3034,9 @@ function stuckPenaltyReason(paidAt, now) {
   return `Still processing ${minutes} min after payment. Dexscreener usually publishes within minutes, so this payment is held.`;
 }
 
-function openPenaltyWhere() {
-  return "cleared_at IS NULL AND (status IN ('rejected', 'on-hold') OR (status = 'processing' AND paid_at > 0 AND paid_at <= ?))";
+function openPenaltyWhere(alias = "") {
+  const column = alias ? `${alias}.` : "";
+  return `${column}cleared_at IS NULL AND (${column}status IN ('rejected', 'on-hold') OR (${column}status = 'processing' AND ${column}paid_at > 0 AND ${column}paid_at <= ?))`;
 }
 
 export function noteDexPenalty(row) {
@@ -3177,13 +3178,12 @@ export function listDexWatchAddresses(limit = 4) {
 
 export function dexPenaltyCounts() {
   const cutoff = nowSec() - DEX_STUCK_SEC;
-  const where = openPenaltyWhere();
   const solana = db
     .prepare(
       `SELECT t.rival_id AS id, COUNT(DISTINCT p.address) AS n
        FROM dex_penalties p
        JOIN sol_tokens t ON t.address = p.address
-       WHERE p.chain = 'solana' AND ${where}
+       WHERE p.chain = 'solana' AND ${openPenaltyWhere("p")}
        GROUP BY t.rival_id`,
     )
     .all(cutoff);
@@ -3193,7 +3193,7 @@ export function dexPenaltyCounts() {
        FROM dex_penalties p
        JOIN tokens t ON lower(t.address) = p.address
        JOIN deployer_rivals r ON r.deployer = t.deployer
-       WHERE p.chain = 'ethereum' AND ${where}
+       WHERE p.chain = 'ethereum' AND ${openPenaltyWhere("p")}
        GROUP BY r.competitor_id`,
     )
     .all(cutoff);
