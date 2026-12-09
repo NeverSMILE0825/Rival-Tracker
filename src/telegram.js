@@ -716,6 +716,11 @@ async function sendBuyerTrades(trades) {
   for (const trade of trades) {
     const liveCap = resolved.get(String(trade.tokenAddress || "").toLowerCase());
     if (liveCap > 0) trade.marketCap = liveCap;
+    const stored = isAddress(trade.tokenAddress) ? getToken(String(trade.tokenAddress).toLowerCase()) : null;
+    if (stored) {
+      trade.gmgnSafety = stored.gmgn_safety || "";
+      trade.gmgnReason = stored.gmgn_reason || "";
+    }
     if (!Number(trade.tokenAddedAt)) trade.tokenAddedAt = await addedAtFor(trade.tokenAddress);
     if (trade.buyerId && trade.tokenAddress) {
       trade.position = buyerTokenPosition(trade.buyerId, trade.tokenAddress, trade.txHash);
@@ -745,6 +750,8 @@ export async function sendBuyerTest(override = {}) {
       timestamp: when,
       tokenCreatedAt: when - 54 * 60,
       position: { buys: 12, sells: 5, netWei: "277100000000000000" },
+      gmgnSafety: "unknown",
+      gmgnReason: "Source is not verified",
       sample: true,
     },
     zone,
@@ -819,6 +826,7 @@ function buyerMessage(trade, zone) {
   const lines = [
     trade.sample ? "ℹ️ <b>SAMPLE ALERT</b>" : "",
     `${side === "BUY" ? "🟢" : "🔴"} <b>${side}</b> · $${bold(symbol)}${name ? ` — ${esc(name)}` : ""}`,
+    buyerGmgnLine(trade),
     isAddress(token) ? `📋 CA <code>${esc(token)}</code>` : "",
     buyerChartLine(dextoolsUrl, gmgnUrl),
     `💰 MCap ${exactMoney(trade.marketCap)} · 📦 ${esc(trade.amountLabel || formatSwapAmount(trade.amountWei, trade.amountUsd))}`,
@@ -844,6 +852,15 @@ function buyerMessage(trade, zone) {
     text: lines.join("\n"),
     buttons: { inline_keyboard: [tradeRow, chartRow].filter((row) => row.length) },
   };
+}
+
+function buyerGmgnLine(trade) {
+  const safety = String(trade.gmgnSafety || "").toLowerCase();
+  const marks = { safe: "🟢 Safe", unknown: "🟡 Unknown", unsafe: "🔴 Unsafe" };
+  const label = marks[safety] || "⚪ Not checked";
+  const reason = String(trade.gmgnReason || "").trim().replace(/\s+/g, " ");
+  const detail = safety === "unsafe" || safety === "unknown" ? reason.slice(0, 140) : "";
+  return `🛡 GMGN ${label}${detail ? ` · ${esc(detail)}` : ""}`;
 }
 
 function buyerChartLine(dextoolsUrl, gmgnUrl) {
