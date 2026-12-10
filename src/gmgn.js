@@ -16,6 +16,7 @@ const QUIET_PAGE = "https://gmgn.ai/?chain=sol";
 
 let pageSocket = null;
 let pageChain = Promise.resolve();
+let launchTask = null;
 let commandId = 1;
 let started = false;
 let gmgnStarted = false;
@@ -134,6 +135,19 @@ function launchChrome() {
   child.unref();
 }
 
+function launchOnce() {
+  if (!launchTask) {
+    launchTask = (async () => {
+      if (await profileChromeRunning()) return;
+      launchChrome();
+      await sleep(2000);
+    })().finally(() => {
+      launchTask = null;
+    });
+  }
+  return launchTask;
+}
+
 async function closeExtraPages(targets) {
   const pages = (targets || []).filter((target) => target.type === "page" && target.id);
   const keep = pages.find((target) => String(target.url || "").includes("gmgn.ai")) || pages[0];
@@ -224,7 +238,7 @@ async function ensureChrome() {
       }
       throw new Error("GMGN browser is open but not answering");
     }
-    launchChrome();
+    await launchOnce();
   }
   for (let attempt = 0; attempt < 20; attempt += 1) {
     await sleep(400);
