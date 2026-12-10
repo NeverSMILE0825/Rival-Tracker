@@ -313,6 +313,13 @@ export function saveSettings(partial) {
   return getSettings();
 }
 
+export function claimSetting(key, value) {
+  if (!(key in DEFAULTS)) return false;
+  const next = String(value ?? "");
+  const result = db.prepare("UPDATE settings SET value = ? WHERE key = ? AND IFNULL(value, '') != ?").run(next, key, next);
+  return result.changes > 0;
+}
+
 export function saveTelegramChat({ chatId, name, username }) {
   db.prepare(
     `INSERT INTO telegram_chats(chat_id, name, username, started_at)

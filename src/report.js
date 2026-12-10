@@ -1,4 +1,5 @@
 import {
+  claimSetting,
   getSettings,
   listBuyers,
   listCompetitors,
@@ -8,7 +9,6 @@ import {
   reportPaid,
   reportTokens,
   reportTrades,
-  saveSettings,
 } from "./db.js";
 import { narrativeKeys } from "./narrative.js";
 import { sendTelegram } from "./telegram.js";
@@ -495,11 +495,15 @@ export function startReportWatch() {
         const settings = getSettings();
         if (settings.reportAlerts === "1" && String(settings.reportBotToken || "").trim()) {
           for (const period of closedPeriods(nowSec())) {
-            if (settings[MARKS[period.kind]] === period.key || !period.due) continue;
+            if (!period.due) continue;
             const messages = renderReport(period);
-            for (const text of messages) await sendReport(text);
-            saveSettings({ [MARKS[period.kind]]: period.key });
-            console.log("report", period.kind, period.key);
+            if (!claimSetting(MARKS[period.kind], period.key)) continue;
+            try {
+              for (const text of messages) await sendReport(text);
+              console.log("report", period.kind, period.key);
+            } catch (error) {
+              console.error("report", period.kind, period.key, "kept", error.message);
+            }
           }
         }
       } catch (error) {
