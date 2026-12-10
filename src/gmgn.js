@@ -135,12 +135,24 @@ function launchChrome() {
   child.unref();
 }
 
+async function debuggerUp() {
+  try {
+    await debuggerTargets();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function launchOnce() {
   if (!launchTask) {
     launchTask = (async () => {
-      if (await profileChromeRunning()) return;
+      if (await debuggerUp() || await profileChromeRunning()) return;
       launchChrome();
-      await sleep(2000);
+      for (let attempt = 0; attempt < 25; attempt += 1) {
+        if (await debuggerUp()) return;
+        await sleep(200);
+      }
     })().finally(() => {
       launchTask = null;
     });
