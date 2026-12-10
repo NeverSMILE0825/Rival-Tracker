@@ -11,8 +11,12 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const profile = path.join(root, "data", "gmgn-chrome");
 const chromePath = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
 
+const BLOCKED_TYPES = new Set(["Script", "Stylesheet", "Image", "Media", "Font", "TextTrack", "Manifest", "Prefetch", "WebSocket", "EventSource", "SignedExchange"]);
+const QUIET_PAGE = "https://gmgn.ai/?chain=sol";
+
 let pageSocket = null;
 let pageChain = Promise.resolve();
+let commandId = 1;
 let started = false;
 let gmgnStarted = false;
 
@@ -35,7 +39,7 @@ function dropSocket(ws) {
 }
 
 function send(ws, method, params = {}, timeout = 20000) {
-  const id = Math.floor(Math.random() * 1e9);
+  const id = commandId++;
   ws.send(JSON.stringify({ id, method, params }));
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -78,7 +82,7 @@ function rememberOneTab() {
   const prefsPath = path.join(profile, "Default", "Preferences");
   try {
     const prefs = JSON.parse(readFileSync(prefsPath, "utf8"));
-    prefs.session = { ...(prefs.session || {}), restore_on_startup: 5, startup_urls: ["https://gmgn.ai/"] };
+    prefs.session = { ...(prefs.session || {}), restore_on_startup: 5, startup_urls: ["about:blank"] };
     prefs.profile = { ...(prefs.profile || {}), exit_type: "Normal" };
     writeFileSync(prefsPath, JSON.stringify(prefs));
   } catch {
@@ -110,11 +114,20 @@ function launchChrome() {
       "--disable-breakpad",
       "--mute-audio",
       "--no-pings",
-      "--renderer-process-limit=2",
-      "--disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints",
+      "--disable-gpu",
+      "--disable-software-rasterizer",
+      "--disable-gpu-compositing",
+      "--disable-3d-apis",
+      "--disable-accelerated-2d-canvas",
+      "--disable-dev-shm-usage",
+      "--disable-site-isolation-trials",
+      "--renderer-process-limit=1",
+      "--js-flags=--max-old-space-size=64",
+      "--blink-settings=imagesEnabled=false",
+      "--disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,AudioServiceOutOfProcess,SpareRendererForSitePerProcess,IsolateOrigins,site-per-process,ServiceWorker",
       "--window-position=-2400,-2400",
-      "--window-size=900,700",
-      "https://gmgn.ai/",
+      "--window-size=480,320",
+      "about:blank",
     ],
     { stdio: "ignore", detached: true },
   );
@@ -130,6 +143,62 @@ async function closeExtraPages(targets) {
     await Promise.all(extra.slice(index, index + 8).map((target) => (
       fetch(`http://127.0.0.1:${port}/json/close/${target.id}`, { signal: AbortSignal.timeout(2000) }).catch(() => {})
     )));
+  }
+}
+
+function armQuiet(ws) {
+  if (ws.quietArmed) return;
+  ws.quietArmed = true;
+  ws.addEventListener("message", (event) => {
+    let body;
+    try {
+      body = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    if (body.method !== "Fetch.requestPaused") return;
+    const fail = BLOCKED_TYPES.has(body.params?.resourceType);
+    const params = fail
+      ? { requestId: body.params.requestId, errorReason: "BlockedByClient" }
+      : { requestId: body.params.requestId };
+    try {
+      ws.send(JSON.stringify({ id: commandId++, method: fail ? "Fetch.failRequest" : "Fetch.continueRequest", params }));
+    } catch {
+      // The page socket is already gone.
+    }
+  });
+}
+
+async function closeWorkers() {
+  const targets = await debuggerTargets().catch(() => []);
+  const workers = targets.filter((target) => target.id && /worker/.test(target.type || ""));
+  for (let index = 0; index < workers.length; index += 8) {
+    await Promise.all(workers.slice(index, index + 8).map((target) => (
+      fetch(`http://127.0.0.1:${port}/json/close/${target.id}`, { signal: AbortSignal.timeout(2000) }).catch(() => {})
+    )));
+  }
+}
+
+async function quietPage(ws, pageUrl) {
+  armQuiet(ws);
+  await send(ws, "Page.addScriptToEvaluateOnNewDocument", { source: "window.stop();" }).catch(() => {});
+  await send(ws, "Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] }).catch(() => {});
+  let scripts = 0;
+  if (String(pageUrl || "").includes("gmgn.ai")) {
+    const message = await send(ws, "Runtime.evaluate", { expression: "document.scripts.length", returnByValue: true }, 5000).catch(() => null);
+    scripts = Number(message?.result?.result?.value) || 0;
+  }
+  if (!String(pageUrl || "").includes("gmgn.ai") || scripts > 0) {
+    await send(ws, "Page.navigate", { url: QUIET_PAGE });
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      await sleep(200);
+      const message = await send(ws, "Runtime.evaluate", { expression: "location.href", returnByValue: true }, 3000).catch(() => null);
+      if (String(message?.result?.result?.value || "").includes("gmgn.ai")) break;
+    }
+    const tree = await send(ws, "Page.getFrameTree").catch(() => null);
+    const frameId = tree?.result?.frameTree?.frame?.id;
+    if (frameId) await send(ws, "Page.setDocumentContent", { frameId, html: "<!doctype html><title>gmgn</title>" }).catch(() => {});
+    await closeWorkers();
   }
 }
 
@@ -174,7 +243,8 @@ async function ensureSocket() {
   if (pageSocket && pageSocket.readyState === WebSocket.OPEN) return pageSocket;
   pageSocket = null;
   const targets = await ensureChrome();
-  const page = targets.find((target) => target.type === "page" && String(target.url || "").includes("gmgn.ai"));
+  const pages = targets.filter((target) => target.type === "page" && target.webSocketDebuggerUrl);
+  const page = pages.find((target) => String(target.url || "").includes("gmgn.ai")) || pages[0];
   if (!page?.webSocketDebuggerUrl) throw new Error("GMGN page is not open");
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
@@ -192,6 +262,7 @@ async function ensureSocket() {
   ws.addEventListener("close", () => {
     if (pageSocket === ws) pageSocket = null;
   });
+  await quietPage(ws, page.url);
   return ws;
 }
 
