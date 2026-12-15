@@ -382,6 +382,7 @@ td.links { display: table-cell; }
 .time-progress.is-set .fetch-progress-track span { animation: none; transform: none; }
 @keyframes time-load { from { transform: translateX(-130%); } to { transform: translateX(340%); } }
 .time-modal [data-act="time-zone"] { width: 210px; }
+.time-modal [data-act="time-launchpad"] { width: 280px; }
 .time-hot-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; padding: 0 16px 8px; }
 .time-hot-head h4, .time-hot h4 { margin: 0 0 4px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
 .time-hot-head p { margin: 0; }

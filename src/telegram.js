@@ -4,6 +4,7 @@ import {
   getToken,
   launchAlertMessages,
   mainTokenPair,
+  tokenLaunchpad,
   listBuyerChats,
   listCompetitors,
   listFundingsForDeployer,
@@ -721,6 +722,7 @@ async function sendBuyerTrades(trades) {
       trade.gmgnSafety = stored.gmgn_safety || "";
       trade.gmgnReason = stored.gmgn_reason || "";
     }
+    trade.launchpad = tokenLaunchpad(trade.tokenAddress);
     if (!Number(trade.tokenAddedAt)) trade.tokenAddedAt = await addedAtFor(trade.tokenAddress);
     if (trade.buyerId && trade.tokenAddress) {
       trade.position = buyerTokenPosition(trade.buyerId, trade.tokenAddress, trade.txHash);
@@ -752,6 +754,7 @@ export async function sendBuyerTest(override = {}) {
       position: { buys: 12, sells: 5, netWei: "277100000000000000" },
       gmgnSafety: "unknown",
       gmgnReason: "Source is not verified",
+      launchpad: "Uniswap V4",
       sample: true,
     },
     zone,
@@ -827,6 +830,7 @@ function buyerMessage(trade, zone) {
     trade.sample ? "ℹ️ <b>SAMPLE ALERT</b>" : "",
     `${side === "BUY" ? "🟢" : "🔴"} <b>${side}</b> · $${bold(symbol)}${name ? ` — ${esc(name)}` : ""}`,
     buyerGmgnLine(trade),
+    `🚀 ${esc(trade.launchpad || "Unknown")}`,
     isAddress(token) ? `📋 CA <code>${esc(token)}</code>` : "",
     buyerChartLine(dextoolsUrl, gmgnUrl),
     `💰 MCap ${exactMoney(trade.marketCap)} · 📦 ${esc(trade.amountLabel || formatSwapAmount(trade.amountWei, trade.amountUsd))}`,

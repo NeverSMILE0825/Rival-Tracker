@@ -4025,6 +4025,7 @@ function emptyTimeChart() {
   const end = Math.floor(Date.now() / 1000);
   return {
     buyer: state.buyerFilter || "all",
+    launchpad: "all",
     axis: "count",
     tick: "1",
     tickUnit: "h",
@@ -4074,6 +4075,41 @@ function tradeEthAmount(trade) {
   return Number.isFinite(amount) && amount > 0 ? amount : 0;
 }
 
+function chartTrades(chart) {
+  const trades = chart.trades || [];
+  const pad = chart.launchpad && chart.launchpad !== "all" ? chart.launchpad : "";
+  if (!pad) return trades;
+  return trades.filter((trade) => (String(trade.launchpad || "").trim() || "Unknown") === pad);
+}
+
+function timeLaunchpadRows(chart) {
+  const counts = new Map();
+  let total = 0;
+  const start = Number(chart.start) || 0;
+  const end = Number(chart.end) || 0;
+  for (const trade of chart.trades || []) {
+    const time = Number(trade.timestamp) || 0;
+    if (time < start || time > end) continue;
+    const name = String(trade.launchpad || "").trim() || "Unknown";
+    counts.set(name, (counts.get(name) || 0) + 1);
+    total += 1;
+  }
+  const rows = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const selected = chart.launchpad && chart.launchpad !== "all" ? chart.launchpad : "";
+  if (selected && !counts.has(selected)) rows.push([selected, 0]);
+  return { total, rows };
+}
+
+function timeLaunchpadOptions(chart) {
+  const { total, rows } = timeLaunchpadRows(chart);
+  const selected = chart.launchpad || "all";
+  const options = [`<option value="all" ${selected === "all" ? "selected" : ""}>All · ${total.toLocaleString()}</option>`];
+  for (const [name, count] of rows) {
+    options.push(`<option value="${esc(name)}" ${selected === name ? "selected" : ""}>${esc(name)} · ${count.toLocaleString()}</option>`);
+  }
+  return options.join("");
+}
+
 function timeBuckets(chart) {
   const step = timeTickSeconds(chart);
   const start = Number(chart.start) || 0;
@@ -4102,7 +4138,7 @@ function timeBuckets(chart) {
     }
     return { buckets, step };
   }
-  for (const trade of chart.trades || []) {
+  for (const trade of chartTrades(chart)) {
     const time = Number(trade.timestamp) || 0;
     if (time < start || time > end) continue;
     const index = Math.floor((time - first) / step);
@@ -4289,6 +4325,7 @@ function timeChartSignature() {
   return JSON.stringify({
     kind: chart.kind || "trades",
     buyer: chart.buyer,
+    launchpad: chart.launchpad || "all",
     rival: chart.rival,
     status: chart.status,
     axis: chart.axis,
@@ -4328,7 +4365,7 @@ function timeHourRows(chart) {
   const start = Number(chart.start) || 0;
   const end = Number(chart.end) || 0;
   const hours = Array.from({ length: 24 }, (_, hour) => ({ hour, buys: 0, sells: 0, buyEth: 0, sellEth: 0 }));
-  for (const trade of chart.trades || []) {
+  for (const trade of chartTrades(chart)) {
     const time = Number(trade.timestamp) || 0;
     if (time < start || time > end) continue;
     const row = hours[new Date((time + offset) * 1000).getUTCHours()];
@@ -4449,6 +4486,7 @@ function paintTimeChart() {
     ? `<label class="trade-field"><span>Rival</span><select data-act="time-rival">${rivalOptions(chart.rival)}</select></label>
       <label class="trade-field"><span>Status</span><select data-act="time-status">${tokenStatusOptions(chart.status)}</select></label>`
     : `<label class="trade-field"><span>Buyer</span><select data-act="time-buyer">${buyerSelectOptions(chart.buyer)}</select></label>
+      <label class="trade-field"><span>Launchpad</span><select data-act="time-launchpad" aria-label="Launchpad">${timeLaunchpadOptions(chart)}</select></label>
       <div class="trade-field"><span>Y axis</span><div class="chips">
         <button type="button" class="chip ${amount ? "" : "on"}" data-act="time-axis" data-axis="count">Count</button>
         <button type="button" class="chip ${amount ? "on" : ""}" data-act="time-axis" data-axis="amount">Amount</button>
@@ -5587,6 +5625,12 @@ function onInput(event) {
     scheduleTimeLoad();
     return;
   }
+  if (event.target.dataset.act === "time-launchpad") {
+    if (!state.timeChart) return;
+    state.timeChart.launchpad = event.target.value || "all";
+    paintTimeChart();
+    return;
+  }
   if (event.target.dataset.act === "time-rival" || event.target.dataset.act === "time-status") {
     if (!state.timeChart) return;
     if (event.target.dataset.act === "time-rival") state.timeChart.rival = event.target.value || "all";
@@ -5845,7 +5889,7 @@ async function onClick(event) {
   if (act === "real-from" || act === "real-to" || act === "real-from-unit" || act === "real-to-unit") return;
   if (act === "trade-address" || act === "trade-min" || act === "trade-max" || act === "trade-buyer") return;
   if (act === "wallet-query" || act === "wallet-min" || act === "wallet-max" || act === "wallet-part") return;
-  if (act === "time-tick" || act === "time-part" || act === "time-buyer" || act === "time-tick-unit" || act === "time-zone" || act === "time-rival" || act === "time-status") return;
+  if (act === "time-tick" || act === "time-part" || act === "time-buyer" || act === "time-launchpad" || act === "time-tick-unit" || act === "time-zone" || act === "time-rival" || act === "time-status") return;
   if (act === "trade-side") {
     const side = button.dataset.side;
     state.tradeFilter.side = side === "buy" || side === "sell" ? side : "all";

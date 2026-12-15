@@ -799,15 +799,52 @@ export function buyerPnlSlice(buyerId, after = 0, limit = 400, offsetHours = 9) 
   };
 }
 
+export function formatLaunchpad(row) {
+  const pad = String(row?.launchpad || row?.gmgn_launchpad || "").trim();
+  if (pad) return pad;
+  const dex = String(row?.dex || "").trim();
+  const label = String(row?.label || "").trim();
+  const version = /^v\d/i.test(label) ? label.toUpperCase() : "";
+  const name = dex ? dex.charAt(0).toUpperCase() + dex.slice(1) : "";
+  if (name && version) return `${name} ${version}`;
+  return name;
+}
+
+export function tokenLaunchpad(address) {
+  const row = db.prepare(
+    `SELECT IFNULL(t.gmgn_launchpad, '') AS launchpad, IFNULL(t.dex, '') AS dex, IFNULL(p.label, '') AS label
+     FROM tokens t
+     LEFT JOIN token_pairs p ON p.pair_address = t.pair_address
+     WHERE t.address = ?`,
+  ).get(String(address || "").toLowerCase());
+  return formatLaunchpad(row || {});
+}
+
 export function listBuyerTradesInRange({ buyerId = 0, from = 0, to = 0, limit = 20000 } = {}) {
-  const where = ["timestamp >= ?", "timestamp <= ?"];
+  const where = ["b.timestamp >= ?", "b.timestamp <= ?"];
   const params = [Number(from) || 0, Number(to) || 0];
   if (buyerId) {
-    where.push("buyer_id = ?");
+    where.push("b.buyer_id = ?");
     params.push(Number(buyerId));
   }
   params.push(Math.max(1, Math.min(50000, Number(limit) || 20000)));
-  return db.prepare(`SELECT timestamp, side, amount, amount_wei FROM buyer_trades WHERE ${where.join(" AND ")} ORDER BY timestamp ASC, id ASC LIMIT ?`).all(...params);
+  const rows = db.prepare(
+    `SELECT b.timestamp, b.side, b.amount, b.amount_wei,
+            IFNULL(t.gmgn_launchpad, '') AS launchpad, IFNULL(t.dex, '') AS dex, IFNULL(p.label, '') AS label
+     FROM buyer_trades b
+     LEFT JOIN tokens t ON t.address = b.token_address
+     LEFT JOIN token_pairs p ON p.pair_address = t.pair_address
+     WHERE ${where.join(" AND ")}
+     ORDER BY b.timestamp ASC, b.id ASC
+     LIMIT ?`,
+  ).all(...params);
+  return rows.map((row) => ({
+    timestamp: row.timestamp,
+    side: row.side,
+    amount: row.amount,
+    amount_wei: row.amount_wei,
+    launchpad: formatLaunchpad(row),
+  }));
 }
 
 function tradeWei(row) {
