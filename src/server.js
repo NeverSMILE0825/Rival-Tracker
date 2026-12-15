@@ -762,6 +762,7 @@ function startCountWatch() {
 const port = Number(process.env.PORT) || 4177;
 app.listen(port, "127.0.0.1", () => {
   console.log(`Rival Tracker running at http://127.0.0.1:${port}`);
+  startReportWatch();
   startPaidWatch();
   startPenaltyWatch();
   startSolWatch();
@@ -771,7 +772,6 @@ app.listen(port, "127.0.0.1", () => {
   startBuyerWatch();
   startProfitWatch();
   startTrendWatch();
-  startReportWatch();
   repairTokenLaunches().catch((error) => console.error("launch time", error.message));
   startCountWatch();
   startTelegramInbox();
