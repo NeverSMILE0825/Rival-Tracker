@@ -9,17 +9,20 @@ import {
   reportPaid,
   reportTokens,
   reportTrades,
+  saveSettings,
 } from "./db.js";
 import { narrativeKeys } from "./narrative.js";
 import { sendTelegram } from "./telegram.js";
-import { formatEth, formatKst, nowSec, sleep, zonedUnix } from "./util.js";
+import { formatEth, formatKst, sleep, zonedUnix } from "./util.js";
 
 const ZONE = 9;
+const CLOCK_RPCS = ["https://ethereum.publicnode.com", "https://ethereum-rpc.publicnode.com", "https://eth.drpc.org"];
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const MARKS = { hour: "reportHourMark", day: "reportDayMark", week: "reportWeekMark", month: "reportMonthMark" };
 
 let started = false;
 const logged = new Map();
+let chainClock = { at: 0, unix: 0 };
 
 function pad(value) {
   return String(value).padStart(2, "0");
@@ -108,6 +111,43 @@ export function closedPeriods(unix) {
     });
   }
   return periods;
+}
+
+async function chainNow() {
+  if (chainClock.unix && Date.now() - chainClock.at < 60_000) return chainClock.unix;
+  for (const url of CLOCK_RPCS) {
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getBlockByNumber", params: ["latest", false] }),
+        signal: AbortSignal.timeout(8000),
+      });
+      const payload = await response.json();
+      const stamp = Number(BigInt(payload?.result?.timestamp || "0x0"));
+      if (stamp > 0) {
+        chainClock = { at: Date.now(), unix: stamp };
+        return stamp;
+      }
+    } catch {
+      // The next endpoint may still have the chain clock.
+    }
+  }
+  return chainClock.unix || 0;
+}
+
+function rewindFastClock(settings, unix) {
+  const hourOpen = hourStart(unix);
+  const closed = hourOpen - 3600;
+  const hourKey = `${dateKey(closed)}-${pad(parts(closed).h)}`;
+  const today = dayStart(unix);
+  const patch = {};
+  if (settings.reportHourMark && settings.reportHourMark > hourKey) patch.reportHourMark = hourKey;
+  if (settings.reportDayMark && settings.reportDayMark >= dateKey(today)) patch.reportDayMark = dateKey(today - 86400);
+  if (!Object.keys(patch).length) return settings;
+  const saved = saveSettings(patch);
+  console.log("report clock", patch.reportHourMark || settings.reportHourMark, patch.reportDayMark || settings.reportDayMark);
+  return saved;
 }
 
 function esc(value) {
@@ -492,9 +532,11 @@ export function startReportWatch() {
   const loop = async () => {
     while (true) {
       try {
-        const settings = getSettings();
+        const unix = await chainNow();
+        if (!unix) throw new Error("report clock is waiting for the chain");
+        const settings = rewindFastClock(getSettings(), unix);
         if (settings.reportAlerts === "1" && String(settings.reportBotToken || "").trim()) {
-          for (const period of closedPeriods(nowSec())) {
+          for (const period of closedPeriods(unix)) {
             if (!period.due) continue;
             const messages = renderReport(period);
             if (!claimSetting(MARKS[period.kind], period.key)) continue;
