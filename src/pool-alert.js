@@ -1,4 +1,4 @@
-import { claimEvent, getToken, listCompetitors, listFundingsForDeployer } from "./db.js";
+import { claimEvent, getToken, listCompetitors, listFundingsForDeployer, releaseLaunchEvent } from "./db.js";
 import { notifyLaunch } from "./telegram.js";
 import { nowSec } from "./util.js";
 
@@ -34,6 +34,8 @@ export function alertPooledLaunch(address, pooledAt, market) {
     pooledAt: added,
     detectedAt,
     market,
+  }).then((sent) => {
+    if (sent === "fail") releaseLaunchEvent(token.address);
   });
   console.error("pooled launch", token.symbol, token.address);
   return true;

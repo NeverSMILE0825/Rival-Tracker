@@ -46,15 +46,15 @@ function within(work, ms) {
 export async function notifyLaunch(launch) {
   try {
     const settings = getSettings();
-    if (settings.telegramAlerts !== "1") return;
+    if (settings.telegramAlerts !== "1") return "skip";
     const pooledAt = Number(launch.pooledAt) || 0;
-    if (!pooledAt) return;
+    if (!pooledAt) return "skip";
     const since = Number(settings.telegramSince) || 0;
     const launchedAt = Number(launch.launchedAt) || pooledAt;
-    if (settings.fastMode === "1" && !launch.fast) return;
-    if (!since || pooledAt + CLOCK_SKEW_SEC < since) return;
+    if (settings.fastMode === "1" && !launch.fast) return "skip";
+    if (!since || pooledAt + CLOCK_SKEW_SEC < since) return "skip";
     const detectedAt = Number(launch.detectedAt) || nowSec();
-    if (detectedAt - pooledAt > 15 * 60) return;
+    if (detectedAt - pooledAt > 15 * 60) return "skip";
     const found = launch.market || (await within(lookupLaunchMarket(launch.address).catch(() => null), 700));
     const market = await withLiveCap(launch.address, found);
     const links = tokenLinks(launch.address, launch.deployer, market);
@@ -98,8 +98,10 @@ export async function notifyLaunch(launch) {
       tokenAddress: launch.address,
       alertKind: "launch",
     });
+    return "sent";
   } catch (error) {
     console.error("telegram", error.message);
+    return "fail";
   }
 }
 

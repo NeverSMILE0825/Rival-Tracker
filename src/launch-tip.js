@@ -34,7 +34,7 @@ function rememberPaid(address) {
 }
 
 function refreshLaunchWatchers() {
-  if (launchWatchers.size > 1 && Date.now() - launchWatchersAt < 20000) return;
+  if (launchWatchers.size > 1 && Date.now() - launchWatchersAt < 60000) return;
   const next = new Map();
   for (const rival of listCompetitors()) {
     if (Number(rival.enabled) === 0) continue;
@@ -56,6 +56,7 @@ function refreshLaunchWatchers() {
 }
 
 function noteWatchedFunding(tx, watcher, blockNumber, timestamp) {
+  if (watcher.kind !== "rival") return;
   const to = String(tx.to || "").toLowerCase();
   if (!/^0x[a-f0-9]{40}$/.test(to) || launchWatchers.has(to)) return;
   let value = 0n;

@@ -15,19 +15,34 @@ const BLOCKED_TYPES = new Set(["Script", "Stylesheet", "Image", "Media", "Font",
 const QUIET_PAGE = "https://gmgn.ai/?chain=sol";
 
 let pageSocket = null;
-let pageChain = Promise.resolve();
 let launchTask = null;
 let commandId = 1;
 let started = false;
 let gmgnStarted = false;
 
-function enqueue(task) {
-  const run = pageChain.then(task, task);
-  pageChain = run.then(
-    () => {},
-    () => {},
-  );
-  return run;
+const pageJobs = [];
+let pageBusy = false;
+
+function enqueue(task, priority = 0) {
+  return new Promise((resolve, reject) => {
+    pageJobs.push({ task, priority, resolve, reject });
+    pumpPage();
+  });
+}
+
+function pumpPage() {
+  if (pageBusy) return;
+  pageJobs.sort((a, b) => b.priority - a.priority);
+  const job = pageJobs.shift();
+  if (!job) return;
+  pageBusy = true;
+  Promise.resolve()
+    .then(job.task)
+    .then(job.resolve, job.reject)
+    .finally(() => {
+      pageBusy = false;
+      pumpPage();
+    });
 }
 
 function dropSocket(ws) {
@@ -66,7 +81,7 @@ function send(ws, method, params = {}, timeout = 20000) {
 }
 
 async function debuggerTargets() {
-  const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) });
+  const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(8000) });
   if (!response.ok) throw new Error("GMGN browser list failed");
   return response.json();
 }
@@ -209,6 +224,8 @@ async function quietPage(ws, pageUrl) {
   armQuiet(ws);
   await send(ws, "Page.addScriptToEvaluateOnNewDocument", { source: "window.stop();" }).catch(() => {});
   await send(ws, "Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] }).catch(() => {});
+  const title = await send(ws, "Runtime.evaluate", { expression: "document.title", returnByValue: true }, 4000).catch(() => null);
+  if (String(pageUrl || "").includes("gmgn.ai") && String(title?.result?.result?.value || "") === "gmgn") return;
   let scripts = 0;
   if (String(pageUrl || "").includes("gmgn.ai")) {
     const message = await send(ws, "Runtime.evaluate", { expression: "document.scripts.length", returnByValue: true }, 5000).catch(() => null);
@@ -304,7 +321,8 @@ async function readAth(addresses) {
         method: "POST",
         credentials: "include",
         headers: { accept: "application/json", "content-type": "application/json" },
-        body: JSON.stringify({ chain: "eth", addresses: ${JSON.stringify(addresses)} })
+        body: JSON.stringify({ chain: "eth", addresses: ${JSON.stringify(addresses)} }),
+        signal: AbortSignal.timeout(8000)
       });
       const text = await response.text();
       if (!response.ok) return { status: response.status, head: text.slice(0, 140) };
@@ -328,6 +346,76 @@ async function readAth(addresses) {
   const value = message.result?.result?.value;
   if (!value || value.status !== 200) throw new Error(value?.head || "GMGN ATH did not respond");
   return value.rows.filter((row) => /^0x[a-f0-9]{40}$/.test(row.address));
+}
+
+export async function fetchNewEthPairs() {
+  return enqueue(() => readNewEthPairs(), 2);
+}
+
+export function evaluateGmgn(expression, timeout = 12000) {
+  return enqueue(() => runEvaluate(expression, timeout), 1);
+}
+
+async function runEvaluate(expression, timeout) {
+  const ws = await ensureSocket();
+  const message = await send(ws, "Runtime.evaluate", {
+    expression,
+    awaitPromise: true,
+    returnByValue: true,
+  }, timeout);
+  const thrown = message.result?.exceptionDetails?.exception?.description || message.result?.exceptionDetails?.text;
+  if (thrown) throw new Error(String(thrown).split("\n")[0]);
+  return message.result?.result?.value;
+}
+
+async function readNewEthPairs() {
+  const ws = await ensureSocket();
+  const message = await send(ws, "Runtime.evaluate", {
+    expression: `(async () => {
+      const response = await fetch("/defi/quotation/v1/pairs/eth/new_pairs/1h?limit=100&orderby=open_timestamp&direction=desc", {
+        credentials: "include",
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(8000)
+      });
+      const text = await response.text();
+      if (!response.ok) return { status: response.status, head: text.slice(0, 160) };
+      const json = JSON.parse(text);
+      const pairs = Array.isArray(json?.data?.pairs) ? json.data.pairs : [];
+      return {
+        status: 200,
+        pairs: pairs.map((pair) => {
+          const info = pair.base_token_info || {};
+          return {
+            pair: String(pair.address || "").toLowerCase(),
+            token: String(pair.base_address || info.address || "").toLowerCase(),
+            quote: String(pair.quote_address || "").toLowerCase(),
+            exchange: String(pair.exchange || ""),
+            launchpad: String(pair.launchpad_platform || ""),
+            openAt: Number(pair.open_timestamp) || 0,
+            createdAt: Number(info.creation_timestamp) || Number(pair.open_timestamp) || 0,
+            name: String(info.name || ""),
+            symbol: String(info.symbol || ""),
+            creator: String(info.creator || "").toLowerCase(),
+            fundFrom: String(info.fund_from_address || "").toLowerCase(),
+            price: Number(info.price) || null,
+            liquidity: Number(info.liquidity) || null,
+            marketCap: Number(info.market_cap) || null,
+            volume: Number(info.volume) || null,
+            change: Number(info.price_change_percent24h) || null,
+            swaps: Number(info.swaps) || null,
+            logo: String(info.logo || "")
+          };
+        })
+      };
+    })()`,
+    awaitPromise: true,
+    returnByValue: true,
+  }, 12000);
+  const thrown = message.result?.exceptionDetails?.exception?.description || message.result?.exceptionDetails?.text;
+  if (thrown) throw new Error(String(thrown).split("\n")[0]);
+  const value = message.result?.result?.value;
+  if (!value || value.status !== 200) throw new Error(value?.head || "GMGN new pairs did not respond");
+  return value.pairs.filter((row) => /^0x[a-f0-9]{40}$/.test(row.token));
 }
 
 export async function tokenCreation(address) {
@@ -461,18 +549,18 @@ async function readGmgn(addresses) {
         method: "POST",
         credentials: "include",
         headers: { accept: "application/json", "content-type": "application/json" },
-        body: JSON.stringify({ chain: "eth", addresses })
+        body: JSON.stringify({ chain: "eth", addresses }),
+        signal: AbortSignal.timeout(6000)
       });
       if (!infoResponse.ok) return { status: infoResponse.status, head: (await infoResponse.text()).slice(0, 140) };
       const infoJson = await infoResponse.json();
       const infoRows = new Map((Array.isArray(infoJson.data) ? infoJson.data : []).map((row) => [String(row.address || "").toLowerCase(), row]));
-      const rows = [];
-      for (const address of addresses) {
+      const rows = await Promise.all(addresses.map(async (address) => {
         const info = infoRows.get(address) || {};
         let security = {};
         let exchange = "";
         try {
-          const securityResponse = await fetch("/api/v1/token_security_evm/eth/" + address, { credentials: "include", headers: { accept: "application/json" } });
+          const securityResponse = await fetch("/api/v1/token_security_evm/eth/" + address, { credentials: "include", headers: { accept: "application/json" }, signal: AbortSignal.timeout(6000) });
           const securityJson = await securityResponse.json();
           const data = securityJson.data || {};
           security = {
@@ -494,11 +582,11 @@ async function readGmgn(addresses) {
           };
         } catch {}
         try {
-          const poolResponse = await fetch("/api/v1/token_pool_info_evm/eth/" + address, { credentials: "include", headers: { accept: "application/json" } });
+          const poolResponse = await fetch("/api/v1/token_pool_info_evm/eth/" + address, { credentials: "include", headers: { accept: "application/json" }, signal: AbortSignal.timeout(6000) });
           const poolJson = await poolResponse.json();
           exchange = poolJson.data && poolJson.data.exchange || "";
         } catch {}
-        rows.push({
+        return {
           address,
           launchpad: info.launchpad || "",
           platform: info.launchpad_platform || "",
@@ -507,8 +595,8 @@ async function readGmgn(addresses) {
           migrated: Number(info.migrated_timestamp) || 0,
           exchange,
           security
-        });
-      }
+        };
+      }));
       return { status: 200, rows };
     })()`,
     awaitPromise: true,

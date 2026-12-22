@@ -23,7 +23,6 @@ import {
   markEventsSeen,
   requeueIgnored,
   saveSettings,
-  snapshot,
   updateBuyer,
   updateCompetitor,
   createSolRival,
@@ -35,6 +34,7 @@ import { refreshMarkets, startLiveMarkets } from "./market.js";
 import { startBuyerWatch } from "./buyers.js";
 import { startFastWatch } from "./fast.js";
 import { startAthWatch, startGmgnWatch } from "./gmgn.js";
+import { startGmgnLaunchWatch } from "./gmgn-launch.js";
 import { startPaidWatch } from "./paid.js";
 import { startPenaltyWatch } from "./penalty.js";
 import { startSolWatch } from "./solana.js";
@@ -59,19 +59,76 @@ app.use((req, res, next) => {
 });
 app.use(express.static(path.join(__dirname, "..", "public")));
 
-function publicSnapshot() {
-  const data = snapshot();
+let workState = { percent: 0, label: "", error: "" };
+
+function setWork(percent, label, error = "") {
+  workState = { percent: Math.max(0, Math.min(100, Math.round(Number(percent) || 0))), label: String(label || ""), error: String(error || "") };
+}
+
+let snapshotWorker = null;
+
+function readSnapshot() {
+  if (!snapshotWorker) {
+    snapshotWorker = new Worker(new URL("./snapshot-worker.js", import.meta.url));
+    snapshotWorker.on("exit", () => {
+      snapshotWorker = null;
+    });
+  }
+  const worker = snapshotWorker;
+  return new Promise((resolve, reject) => {
+    const onMessage = (message) => {
+      if (message?.type === "progress") {
+        setWork(message.percent, message.label);
+        return;
+      }
+      worker.off("message", onMessage);
+      if (message?.type === "done") resolve(message.body);
+      else reject(new Error(message?.error || "Tracker data could not be loaded."));
+    };
+    worker.on("message", onMessage);
+    worker.postMessage("go");
+  });
+}
+
+async function publicSnapshot() {
+  setWork(4, "Loading tracker");
+  const data = await readSnapshot();
+  setWork(96, "Reading scan progress");
   const scan = getJob();
   decorateScan(data.competitors, cachedScanRange(), scan);
+  setWork(100, "Ready");
   return { ...data, scan };
 }
 
 let snapshotCache = null;
+let snapshotBusy = null;
 
-app.get("/api/snapshot", (_req, res) => {
-  const now = Date.now();
-  if (!snapshotCache || now - snapshotCache.at > 1500) snapshotCache = { at: now, body: publicSnapshot() };
-  res.json(snapshotCache.body);
+app.get("/api/work", (_req, res) => {
+  res.json(workState);
+});
+
+app.get("/api/snapshot", async (_req, res) => {
+  try {
+    const now = Date.now();
+    if (snapshotCache && now - snapshotCache.at <= 8000) return res.json(snapshotCache.body);
+    if (!snapshotBusy) {
+      snapshotBusy = publicSnapshot()
+        .then((body) => {
+          snapshotCache = { at: Date.now(), body };
+          return body;
+        })
+        .catch((error) => {
+          setWork(workState.percent, workState.label, error.message);
+          throw error;
+        })
+        .finally(() => {
+          snapshotBusy = null;
+        });
+    }
+    res.json(await snapshotBusy);
+  } catch (error) {
+    res.status(500).json({ error: error.message || "Tracker data could not be loaded." });
+  }
 });
 
 app.get("/api/tokens/:address/story", (req, res) => {
@@ -310,10 +367,19 @@ app.post("/api/live", (req, res) => {
 
 app.post("/api/markets/refresh", async (_req, res) => {
   try {
-    const updated = await refreshMarkets(listTokenAddresses());
+    const addresses = listTokenAddresses();
+    setWork(6, "Refreshing prices");
+    const updated = await refreshMarkets(addresses, {
+      onProgress(done, total) {
+        const percent = total ? 6 + Math.round((done / total) * 90) : 96;
+        setWork(percent, `Refreshing prices ${done} of ${total}`);
+      },
+    });
+    setWork(100, "Prices updated");
     res.json({ updated });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    setWork(workState.percent, "Price refresh failed", error.message);
+    res.status(500).json({ error: error.message || "Prices could not be refreshed." });
   }
 });
 
@@ -769,6 +835,7 @@ app.listen(port, "127.0.0.1", () => {
   startFastWatch();
   startAthWatch();
   startGmgnWatch();
+  startGmgnLaunchWatch();
   startBuyerWatch();
   startProfitWatch();
   startTrendWatch();
@@ -783,14 +850,20 @@ app.listen(port, "127.0.0.1", () => {
   startBannerWatch();
   startBuyerInbox();
   warmScanRange().catch((error) => console.error("scan range", error.message));
-  if (getSettings().live === "1") {
-    const ids = listCompetitors()
-      .filter((competitor) => competitor.enabled)
-      .map((competitor) => competitor.id);
-    if (ids.length) enqueueScan(ids, { fromStart: false });
-    startLiveMarkets();
-    startLiveTail();
-  }
+  setImmediate(() => {
+    try {
+      if (getSettings().live === "1") {
+        const ids = listCompetitors()
+          .filter((competitor) => competitor.enabled)
+          .map((competitor) => competitor.id);
+        startLiveMarkets();
+        startLiveTail();
+        if (ids.length) enqueueScan(ids, { fromStart: false });
+      }
+    } catch (error) {
+      console.error("live start", error.message);
+    }
+  });
 });
 
 setInterval(() => {

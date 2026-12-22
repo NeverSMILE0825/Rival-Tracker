@@ -67,9 +67,10 @@ const ORDER_LABELS = {
 };
 
 let started = false;
-let pageSocket = null;
-let gmgnChain = Promise.resolve();
+let lastSolLimit = 0;
 const notOurs = new Map();
+const gmgnWait = new Map();
+let gmgnSeq = 0;
 const pending = new Set();
 const txMisses = new Map();
 const launchMissed = new Set();
@@ -95,6 +96,38 @@ export function startSolWatch() {
   started = true;
   const worker = new Worker(new URL("./solana.js", import.meta.url));
   worker.on("error", (error) => console.error("solana watch", error.message));
+  worker.on("message", async (message) => {
+    if (!message) return;
+    if (message.type === "dex") {
+      try {
+        const { readDexFeed } = await import("./dex-feed.js");
+        const rows = await readDexFeed(message.url, message.timeout || 8000);
+        worker.postMessage({ type: "dex", id: message.id, rows });
+      } catch (error) {
+        worker.postMessage({ type: "dex", id: message.id, error: error.message || "Dexscreener feed failed" });
+      }
+      return;
+    }
+    if (message.type === "dexfetch") {
+      try {
+        const { fetchDex } = await import("./dex-feed.js");
+        const response = await fetchDex(message.url, message.timeout || 8000);
+        const text = await response.text();
+        worker.postMessage({ type: "dexfetch", id: message.id, status: response.status, text });
+      } catch (error) {
+        worker.postMessage({ type: "dexfetch", id: message.id, error: error.message || "Dexscreener request failed" });
+      }
+      return;
+    }
+    if (message.type !== "gmgn") return;
+    try {
+      const { evaluateGmgn } = await import("./gmgn.js");
+      const value = await evaluateGmgn(message.expression, message.timeout || 12000);
+      worker.postMessage({ type: "gmgn", id: message.id, value });
+    } catch (error) {
+      worker.postMessage({ type: "gmgn", id: message.id, error: error.message || "GMGN browser failed" });
+    }
+  });
   worker.on("exit", (code) => {
     if (code !== 0) {
       started = false;
@@ -103,72 +136,72 @@ export function startSolWatch() {
   });
 }
 
-function enqueueGmgn(task) {
-  const run = gmgnChain.then(task, task);
-  gmgnChain = run.then(
-    () => {},
-    () => {},
-  );
-  return run;
-}
-
-async function debuggerTargets() {
-  const response = await fetch("http://127.0.0.1:9334/json/list", { signal: AbortSignal.timeout(2000) });
-  if (!response.ok) throw new Error("GMGN browser list failed");
-  return response.json();
-}
-
-async function gmgnSocket() {
-  if (pageSocket && pageSocket.readyState === WebSocket.OPEN) return pageSocket;
-  pageSocket = null;
-  const targets = await debuggerTargets();
-  const page = targets.find((target) => target.type === "page" && String(target.url || "").includes("gmgn.ai"));
-  if (!page?.webSocketDebuggerUrl) throw new Error("GMGN page is not open");
-  const ws = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("GMGN page socket timed out")), 8000);
-    ws.addEventListener("open", () => {
-      clearTimeout(timer);
-      resolve();
-    });
-    ws.addEventListener("error", () => {
-      clearTimeout(timer);
-      reject(new Error("GMGN page socket failed"));
-    });
-  });
-  pageSocket = ws;
-  ws.addEventListener("close", () => {
-    if (pageSocket === ws) pageSocket = null;
-  });
-  return ws;
-}
-
 function gmgnEvaluate(expression, timeout = 12000) {
-  return enqueueGmgn(async () => {
-    const ws = await gmgnSocket();
-    const id = Math.floor(Math.random() * 1e9);
-    ws.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
-    const message = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        ws.removeEventListener("message", onMessage);
-        reject(new Error("GMGN browser timed out"));
-      }, timeout);
-      const onMessage = (event) => {
-        let body;
-        try {
-          body = JSON.parse(event.data);
-        } catch {
-          return;
-        }
-        if (body.id !== id) return;
-        clearTimeout(timer);
-        ws.removeEventListener("message", onMessage);
-        if (body.error) reject(new Error(body.error.message || "GMGN browser failed"));
-        else resolve(body);
-      };
-      ws.addEventListener("message", onMessage);
-    });
-    return message.result?.result?.value;
+  if (!parentPort) return Promise.reject(new Error("GMGN page is not available"));
+  const id = ++gmgnSeq;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      gmgnWait.delete(id);
+      reject(new Error("GMGN browser timed out"));
+    }, timeout + 20000);
+    gmgnWait.set(id, { resolve, reject, timer });
+    parentPort.postMessage({ type: "gmgn", id, expression, timeout });
+  });
+}
+
+const dexWait = new Map();
+let dexSeq = 0;
+
+function fetchSharedDex(url, timeout = 8000) {
+  if (!parentPort) return Promise.reject(new Error("Dexscreener request is not available"));
+  const id = ++dexSeq;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      dexWait.delete(id);
+      reject(new Error("Dexscreener request timed out"));
+    }, timeout + 5000);
+    dexWait.set(id, { resolve, reject, timer });
+    parentPort.postMessage({ type: "dexfetch", id, url, timeout });
+  }).then((result) => ({
+    ok: result.status >= 200 && result.status < 300,
+    status: result.status,
+    json: async () => JSON.parse(result.text || "null"),
+  }));
+}
+
+function readSharedDexFeed(url, timeout = 8000) {
+  if (!parentPort) return Promise.reject(new Error("Dexscreener feed is not available"));
+  const id = ++dexSeq;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      dexWait.delete(id);
+      reject(new Error("Dexscreener feed timed out"));
+    }, timeout + 5000);
+    dexWait.set(id, { resolve, reject, timer });
+    parentPort.postMessage({ type: "dex", id, url, timeout });
+  });
+}
+
+if (parentPort) {
+  parentPort.on("message", (message) => {
+    if (!message) return;
+    if (message.type === "dex" || message.type === "dexfetch") {
+      const pending = dexWait.get(message.id);
+      if (!pending) return;
+      dexWait.delete(message.id);
+      clearTimeout(pending.timer);
+      if (message.error) pending.reject(new Error(message.error));
+      else if (message.type === "dexfetch") pending.resolve({ status: message.status, text: message.text || "" });
+      else pending.resolve(message.rows || []);
+      return;
+    }
+    if (message.type !== "gmgn") return;
+    const pending = gmgnWait.get(message.id);
+    if (!pending) return;
+    gmgnWait.delete(message.id);
+    clearTimeout(pending.timer);
+    if (message.error) pending.reject(new Error(message.error));
+    else pending.resolve(message.value);
   });
 }
 
@@ -592,7 +625,7 @@ async function fillMarket(address) {
 async function readSolMarket(address) {
   let response;
   try {
-    response = await fetch(`https://api.dexscreener.com/tokens/v1/solana/${address}`, { signal: AbortSignal.timeout(4000) });
+    response = await fetchSharedDex(`https://api.dexscreener.com/tokens/v1/solana/${address}`, 4000);
   } catch {
     return;
   }
@@ -1008,9 +1041,9 @@ function orderDetail(kind, status) {
 async function syncOrders(address, baseline) {
   let response;
   try {
-    response = await fetch(`https://api.dexscreener.com/orders/v1/solana/${address}`, { signal: AbortSignal.timeout(4000) });
+    response = await fetchSharedDex(`https://api.dexscreener.com/orders/v1/solana/${address}`, 4000);
   } catch (error) {
-    console.error("solana orders", error.message);
+    if (error.message !== "Dexscreener HTTP 429") console.error("solana orders", error.message);
     return;
   }
   if (!response.ok) return;
@@ -1158,10 +1191,7 @@ async function paidFeeds(baseline) {
   await Promise.all(
     FEEDS.map(async (url) => {
       try {
-        const response = await fetch(url, { signal: AbortSignal.timeout(4000) });
-        if (!response.ok) return;
-        const payload = await response.json().catch(() => []);
-        const rows = Array.isArray(payload) ? payload : [];
+        const rows = await readSharedDexFeed(url, 8000);
         for (const row of rows) {
           if (String(row.chainId || "") !== "solana") continue;
           const address = String(row.tokenAddress || "").trim();
@@ -1170,7 +1200,10 @@ async function paidFeeds(baseline) {
           else if (!unknown.includes(address)) unknown.push(address);
         }
       } catch (error) {
-        console.error("solana feed", error.message);
+        if (error.message !== "Dexscreener HTTP 429" || Date.now() - lastSolLimit > 60000) {
+          if (error.message === "Dexscreener HTTP 429") lastSolLimit = Date.now();
+          console.error("solana feed", error.message);
+        }
       }
     }),
   );
@@ -1370,10 +1403,6 @@ async function runSolWatch() {
         }
       } catch (error) {
         console.error("solana list", error.message);
-        if (pageSocket) {
-          pageSocket.close();
-          pageSocket = null;
-        }
         await sleep(4000);
       }
       await sleep(3000);

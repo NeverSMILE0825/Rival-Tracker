@@ -1,4 +1,5 @@
 import { transactionLaunch } from "./chain.js";
+import { fetchDex } from "./dex-feed.js";
 import { tokenCreation } from "./gmgn.js";
 
 const TOLERANCE = 180;
@@ -43,7 +44,9 @@ export async function dextoolsTokenLaunch(address) {
 }
 
 export async function dexscreenerPairLaunch(address) {
-  const body = await readJson(`https://api.dexscreener.com/token-pairs/v1/ethereum/${address}`);
+  const response = await fetchDex(`https://api.dexscreener.com/token-pairs/v1/ethereum/${address}`, 8000);
+  if (!response.ok) return null;
+  const body = await response.json();
   const pairs = Array.isArray(body) ? body : body?.pairs || [];
   let createdAt = 0;
   for (const pair of pairs) {

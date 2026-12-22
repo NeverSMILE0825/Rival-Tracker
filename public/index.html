@@ -9,12 +9,17 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" media="print" onload="this.media='all'" />
-    <link rel="stylesheet" href="/styles.css?v=desk40" />
+    <link rel="stylesheet" href="/styles.css?v=desk44" />
   </head>
   <body>
+    <div id="workbar" hidden role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+      <div class="work-top"><span>Working</span><b>0%</b></div>
+      <div class="work-track"><i class="work-fill"></i></div>
+    </div>
+    <div id="failbar" hidden><p></p><button type="button" id="fail-close" aria-label="Dismiss error">×</button></div>
     <div id="app"></div>
     <div id="modal"></div>
     <div id="toast"></div>
-    <script src="/app.js?v=desk40"></script>
+    <script src="/app.js?v=desk44"></script>
   </body>
 </html>

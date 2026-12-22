@@ -1,4 +1,5 @@
 import { getToken, listBuyerPairs, listTokenSwaps, mainTokenPair } from "./db.js";
+import { fetchDex } from "./dex-feed.js";
 import { teamAddresses } from "./profit.js";
 import { ethToWei, sleep } from "./util.js";
 
@@ -168,7 +169,9 @@ async function fillMissingTrades(rows, chart, events, supply) {
 async function ethUsd() {
   if (ethQuote.usd > 0 && Date.now() - ethQuote.at < 60_000) return ethQuote.usd;
   try {
-    const body = await getJson("https://api.dexscreener.com/tokens/v1/ethereum/0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2");
+    const response = await fetchDex("https://api.dexscreener.com/tokens/v1/ethereum/0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", 8000);
+    if (!response.ok) return ethQuote.usd || 0;
+    const body = await response.json();
     const price = Number(Array.isArray(body) ? body.find((pair) => Number(pair?.priceUsd) > 0)?.priceUsd : 0);
     if (price > 0) ethQuote = { at: Date.now(), usd: price };
     return price > 0 ? price : 0;

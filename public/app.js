@@ -285,6 +285,77 @@ function toast(message) {
   toast._t = setTimeout(() => node.classList.remove("show"), 1800);
 }
 
+let workPoll = 0;
+let dismissedFail = "";
+
+function showWork(label, percent) {
+  const bar = document.getElementById("workbar");
+  if (!bar) return;
+  const value = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+  bar.hidden = false;
+  bar.querySelector("span").textContent = label || "Working";
+  bar.querySelector("b").textContent = `${value}%`;
+  bar.querySelector(".work-fill").style.width = `${value}%`;
+  bar.setAttribute("aria-valuenow", String(value));
+}
+
+function hideWork() {
+  const bar = document.getElementById("workbar");
+  if (bar) bar.hidden = true;
+}
+
+function showFail(message) {
+  const bar = document.getElementById("failbar");
+  if (!bar) return;
+  const text = message || "The action failed.";
+  if (text === dismissedFail) return;
+  bar.hidden = false;
+  bar.querySelector("p").textContent = text;
+}
+
+function clearFail() {
+  const bar = document.getElementById("failbar");
+  if (bar) {
+    dismissedFail = bar.querySelector("p").textContent || dismissedFail;
+    bar.hidden = true;
+  }
+}
+
+function failAction(error) {
+  const message = error?.message || "The action failed.";
+  showFail(message);
+  toast(message);
+}
+
+function watchWork() {
+  clearInterval(workPoll);
+  workPoll = setInterval(() => {
+    fetch("/api/work")
+      .then((response) => response.json())
+      .then((body) => {
+        if (!body?.label) return;
+        showWork(body.error ? `${body.label}: ${body.error}` : body.label, body.percent);
+        if (body.error) showFail(body.error);
+      })
+      .catch(() => {});
+  }, 180);
+}
+
+function stopWork() {
+  clearInterval(workPoll);
+  workPoll = 0;
+}
+
+function paintScanWork() {
+  const rivals = state.data?.competitors || [];
+  const running = rivals.filter((rival) => rival.scan_status === "running" || rival.scan_status === "queued");
+  if (!running.length || workPoll) return;
+  const current = rivals.find((rival) => rival.id === state.data.scan?.competitorId) || running.find((rival) => rival.scan_status === "running") || running[0];
+  const failed = rivals.find((rival) => rival.scan_error);
+  if (failed?.scan_error) showFail(`${failed.label}: ${failed.scan_error}`);
+  showWork(`${current.label} scan`, scanPercentOf(current));
+}
+
 async function api(url, options) {
   const response = await fetch(url, {
     headers: { "content-type": "application/json" },
@@ -296,12 +367,41 @@ async function api(url, options) {
   return payload;
 }
 
+let loadBusy = null;
+
 async function load(options = {}) {
-  state.data = await api("/api/snapshot");
-  state.forceView = Boolean(options.fresh);
-  paint();
-  state.forceView = false;
-  if (usesServerPage()) scheduleListLoad();
+  if (loadBusy) return loadBusy;
+  loadBusy = loadNow(options).finally(() => {
+    loadBusy = null;
+  });
+  return loadBusy;
+}
+
+async function loadNow(options = {}) {
+  const quiet = Boolean(options.quiet);
+  if (!quiet) {
+    showWork("Loading tracker", 4);
+    watchWork();
+  }
+  try {
+    state.data = await api("/api/snapshot");
+    clearFail();
+    state.forceView = Boolean(options.fresh);
+    paint();
+    state.forceView = false;
+    if (usesServerPage()) scheduleListLoad();
+    if (!quiet) showWork("Ready", 100);
+  } catch (error) {
+    showFail(error.message || "Tracker data could not be loaded.");
+    throw error;
+  } finally {
+    if (!quiet) {
+      stopWork();
+      setTimeout(() => {
+        if (!scanning()) hideWork();
+      }, 400);
+    }
+  }
 }
 
 function scanning() {
@@ -331,7 +431,13 @@ function paint() {
         </main>
       </div>`;
     if (!document.documentElement.dataset.bound) {
-      document.body.addEventListener("click", onClick);
+      document.body.addEventListener("click", (event) => {
+        if (event.target.id === "fail-close") {
+          clearFail();
+          return;
+        }
+        Promise.resolve(onClick(event)).catch((error) => failAction(error));
+      });
       document.body.addEventListener("mouseover", onChartHover);
       window.addEventListener("wheel", onChartWheel, { passive: false, capture: true });
       window.addEventListener("pointerdown", onChartPointerDown, true);
@@ -371,6 +477,7 @@ function paint() {
   paintWalletChart();
   paintTimeChart();
   paintPnl();
+  paintScanWork();
   if (state.route === "trends") ensureTrends();
 }
 
@@ -441,8 +548,10 @@ function paintRivalProgress() {
 function paintScan() {
   const scan = state.data.scan;
   const running = scan.running;
+  const current = (state.data.competitors || []).find((rival) => rival.id === scan.competitorId);
+  const percent = current ? scanPercentOf(current) : 0;
   const text = running
-    ? `${scan.label || "Rival"} · ${scan.note || "Working"}`
+    ? `${scan.label || "Rival"} · ${percent}% · ${scan.note || "Working"}`
     : scan.note || "Idle. Scan a rival to pull funded wallets and their tokens.";
   const html = `<span class="dot ${running ? "run" : "live"}"></span><span>${esc(text)}</span>`;
   const node = document.getElementById("scanline");
@@ -760,6 +869,8 @@ async function loadListPage() {
   const token = ++listLoad;
   const page = Math.max(1, state.pages[route] || 1);
   const offset = (page - 1) * state.pageSize;
+  const showListWork = !(state.listPage?.key === key && state.listPage?.route === route);
+  if (showListWork) showWork(route === "buyers" ? "Loading trades" : "Loading wallets", 18);
   try {
     const params = new URLSearchParams({ limit: String(state.pageSize), offset: String(offset), q: state.query.trim() });
     let rows = [];
@@ -787,9 +898,15 @@ async function loadListPage() {
       return;
     }
     state.listPage = { key, route, rows, total };
+    if (showListWork) {
+      showWork("List loaded", 100);
+      setTimeout(hideWork, 300);
+    }
   } catch (error) {
     if (token !== listLoad || serverPageKey() !== key) return;
     state.listPage = { key, route, rows: [], total: 0, error: error.message };
+    showFail(error.message || "The list could not be loaded.");
+    if (showListWork) hideWork();
   }
   state.forceView = true;
   paint();
@@ -813,8 +930,8 @@ function viewWallets() {
       ["Status", "Wallet", "Rival", "Funded", "Balance", `When (${zoneLabel()})`, "Age", ""],
       listed.rows,
       walletRow,
-      listed.loading ? "Loading wallets" : "Nothing in this view",
-      listed.loading ? "Reading every funded wallet." : "Change the filter, or scan a rival to find funded wallets.",
+      listed.loading ? "Loading wallets" : listed.error ? "Wallets could not be loaded" : "Nothing in this view",
+      listed.error || (listed.loading ? "Reading every funded wallet." : "Change the filter, or scan a rival to find funded wallets."),
       listed.total,
     )}`;
 }
@@ -1759,8 +1876,8 @@ function viewBuyers() {
       ],
       listedBuyerRows(),
       buyerTradeRow,
-      listedBuyerLoading() ? "Loading trades" : "No trades yet",
-      listedBuyerLoading() ? "Reading every buy and sell." : "Buys and sells of rival tokens show up here as new blocks arrive.",
+      listedBuyerLoading() ? "Loading trades" : currentList().error ? "Trades could not be loaded" : "No trades yet",
+      currentList().error || (listedBuyerLoading() ? "Reading every buy and sell." : "Buys and sells of rival tokens show up here as new blocks arrive."),
       listedBuyerTotal(),
     )}`;
 }
@@ -1926,6 +2043,7 @@ function ensureTrends() {
     coverage: keep?.coverage || null,
     error: "",
   };
+  showWork("Loading trends", 24);
   fetch(`/api/trends?window=${encodeURIComponent(windowId)}`)
     .then(async (response) => {
       const body = await response.json();
@@ -1935,11 +2053,15 @@ function ensureTrends() {
     .then((body) => {
       if ((state.trendWindow || "1h") !== windowId) return;
       state.trends = { ...body, window: windowId, loading: false, at: Date.now(), error: "" };
+      showWork("Trends loaded", 100);
+      setTimeout(hideWork, 300);
       paint();
     })
     .catch((error) => {
       if ((state.trendWindow || "1h") !== windowId) return;
       state.trends = { window: windowId, loading: false, at: Date.now(), rows: keep?.rows || [], pairs: keep?.pairs || 0, coverage: keep?.coverage || null, error: error.message };
+      showFail(error.message || "Trends could not be loaded.");
+      hideWork();
       paint();
     });
 }
@@ -4846,6 +4968,7 @@ async function loadBuyerPnl(buyerId) {
       read += Number(body.count) || 0;
       const total = Number(body.total) || 0;
       state.pnl.progress = total > 0 ? Math.min(100, Math.round((read / total) * 100)) : 100;
+      showWork("Calculating profit", state.pnl.progress);
       paintPnl();
       if (body.done || !body.count || body.next === after) break;
       after = body.next;
@@ -4854,6 +4977,8 @@ async function loadBuyerPnl(buyerId) {
     state.pnl.days = finishPnlDays(days);
     state.pnl.loading = false;
     state.pnl.progress = 100;
+    showWork("Profit ready", 100);
+    setTimeout(hideWork, 350);
     state.pnl.error = "";
     if (!state.pnl.monthPinned) {
       const today = pnlNow().month;
@@ -4865,6 +4990,8 @@ async function loadBuyerPnl(buyerId) {
     if (token !== pnlLoad || !state.pnl || Number(state.pnl.buyerId) !== Number(buyerId)) return;
     state.pnl.loading = false;
     state.pnl.error = error.message;
+    showFail(error.message || "Profit could not be calculated.");
+    hideWork();
     paintPnl();
   }
 }
@@ -6301,7 +6428,7 @@ async function onClick(event) {
     try {
       await api(`/api/buyers/${buyer.id}`, { method: "PATCH", body: { enabled } });
     } catch (error) {
-      toast(error.message);
+      failAction(error);
       return;
     }
     buyer.enabled = enabled;
@@ -6319,7 +6446,7 @@ async function onClick(event) {
     try {
       await api(`/api/competitors/${rival.id}`, { method: "PATCH", body: { enabled } });
     } catch (error) {
-      toast(error.message);
+      failAction(error);
       return;
     }
     rival.enabled = enabled;
@@ -6402,7 +6529,7 @@ async function onClick(event) {
     try {
       await api(`/api/sol/rivals/${rival.id}`, { method: "PATCH", body: { enabled } });
     } catch (error) {
-      toast(error.message);
+      failAction(error);
       return;
     }
     rival.enabled = enabled;
@@ -6524,7 +6651,7 @@ async function onClick(event) {
       toast(on ? "Fast Mode on" : "Fast Mode off");
       await load({ fresh: true });
     } catch (error) {
-      toast(error.message);
+      failAction(error);
     }
     return;
   }
@@ -6535,7 +6662,7 @@ async function onClick(event) {
       toast(on ? "Live tracking on" : "Live tracking off");
       await load({ fresh: true });
     } catch (error) {
-      toast(error.message);
+      failAction(error);
     }
     return;
   }
@@ -6561,9 +6688,18 @@ async function onClick(event) {
     return;
   }
   if (act === "refresh-prices") {
-    toast("Refreshing prices");
-    await api("/api/markets/refresh", { method: "POST", body: {} });
-    await load({ fresh: true });
+    showWork("Refreshing prices", 6);
+    watchWork();
+    try {
+      await api("/api/markets/refresh", { method: "POST", body: {} });
+      showWork("Prices updated", 100);
+      await load({ fresh: true });
+    } catch (error) {
+      failAction(error);
+    } finally {
+      stopWork();
+      setTimeout(hideWork, 400);
+    }
     return;
   }
   if (act === "read") {
@@ -6584,7 +6720,7 @@ async function onClick(event) {
       });
       toast("Test message sent");
     } catch (error) {
-      toast(error.message);
+      failAction(error);
     }
     return;
   }
@@ -6599,7 +6735,7 @@ async function onClick(event) {
       await api("/api/telegram/trend-samples", { method: "POST", body: {} });
       toast("Four trend messages sent");
     } catch (error) {
-      toast(error.message);
+      failAction(error);
     }
     return;
   }
@@ -6616,7 +6752,7 @@ async function onClick(event) {
       });
       toast("Buyer test sent");
     } catch (error) {
-      toast(error.message);
+      failAction(error);
     }
     return;
   }
@@ -6710,10 +6846,11 @@ window.addEventListener("keydown", (event) => {
 });
 
 load().catch((error) => {
+  showFail(error.message || "Tracker data could not be loaded.");
   document.getElementById("app").innerHTML = `<div class="empty"><h3>Could not load the tracker</h3><p>${esc(error.message)}</p></div>`;
 });
 
 setInterval(() => {
   if (document.hidden) return;
-  load().catch(() => {});
+  load({ quiet: true }).catch((error) => showFail(error.message || "Tracker data could not be refreshed."));
 }, 4000);

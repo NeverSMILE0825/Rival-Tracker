@@ -1,6 +1,7 @@
 import { capStatus, getSettings, getToken, listTokenAddresses, noteLiquidityAdded, noteMarketCap, replaceTokenPairs, setTokenBanner, updateTokenMarket } from "./db.js";
 import { alertPooledLaunch } from "./pool-alert.js";
 import { fetchAlikePools, fetchPairSwaps, pickMainV4, quoteScore } from "./v4pools.js";
+import { dexPaused, fetchDex, noteDex429 } from "./dex-feed.js";
 import { nowSec, sleep } from "./util.js";
 
 function classify(marketCap, fallback = "unlisted") {
@@ -64,7 +65,7 @@ function pairRecord(pair, threshold) {
 async function fetchTokenPairs(address, timeout = 20000, attempts = 3) {
   const url = `https://api.dexscreener.com/token-pairs/v1/ethereum/${address}`;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    const response = await fetch(url, { signal: AbortSignal.timeout(timeout) });
+    const response = await fetchDex(url, timeout);
     if (response.status === 429) {
       await sleep(500 * attempt);
       continue;
@@ -332,9 +333,7 @@ export async function lookupTradeCap(address) {
   if (!/^0x[a-f0-9]{40}$/.test(token)) return null;
   let pairs = [];
   try {
-    const response = await fetch(`https://api.dexscreener.com/tokens/v1/ethereum/${token}`, {
-      signal: AbortSignal.timeout(4000),
-    });
+    const response = await fetchDex(`https://api.dexscreener.com/tokens/v1/ethereum/${token}`, 4000);
     if (response.ok) {
       const payload = await response.json();
       pairs = Array.isArray(payload) ? payload : payload.pairs || [];
@@ -430,20 +429,14 @@ function socialUrl(socials, type) {
 
 async function fetchPairs(addresses) {
   const all = [];
-  let retries = 0;
   for (let index = 0; index < addresses.length; index += 30) {
     const chunk = addresses.slice(index, index + 30);
     try {
-      const response = await fetch(`https://api.dexscreener.com/tokens/v1/ethereum/${chunk.join(",")}`, {
-        signal: AbortSignal.timeout(8000),
-      });
-      if (response.status === 429 && retries < 2) {
-        retries += 1;
-        await sleep(800);
-        index -= 30;
-        continue;
+      const response = await fetchDex(`https://api.dexscreener.com/tokens/v1/ethereum/${chunk.join(",")}`, 8000);
+      if (response.status === 429) {
+        noteDex429();
+        throw new Error("Dexscreener HTTP 429");
       }
-      retries = 0;
       if (!response.ok) throw new Error(`Dexscreener HTTP ${response.status}`);
       const payload = await response.json();
       const pairs = Array.isArray(payload) ? payload : payload.pairs || [];
@@ -474,6 +467,10 @@ export function startLiveMarkets() {
   const run = async (label, load, pause, options) => {
     while (getSettings().live === "1") {
       try {
+        if (dexPaused()) {
+          await sleep(pause);
+          continue;
+        }
         const addresses = load();
         if (addresses.length) await refreshMarkets(addresses, options);
       } catch (error) {
@@ -484,9 +481,9 @@ export function startLiveMarkets() {
   };
   run(
     "live markets",
-    () => listTokenAddresses("WHERE created_at >= ? ORDER BY created_at DESC LIMIT 30", [nowSec() - 4 * 86400]),
-    8000,
-    { transfers: false },
+    () => listTokenAddresses("WHERE status IN ('live', 'thin') ORDER BY COALESCE(market_at, 0) ASC LIMIT 30"),
+    4000,
+    { transfers: false, v4: false },
   ).then(() => {
     liveMarketStarted = false;
   });
@@ -506,6 +503,8 @@ async function refreshMarketsNow(addresses, options = {}) {
       ? [...new Set(addresses.map((address) => address.toLowerCase()))]
       : listTokenAddresses("ORDER BY COALESCE(market_at, 0) ASC LIMIT 180");
   let updated = 0;
+  const report = typeof options.onProgress === "function" ? options.onProgress : null;
+  if (report) report(0, list.length);
   for (let index = 0; index < list.length; index += 30) {
     const chunk = list.slice(index, index + 30);
     let pairs = [];
@@ -532,7 +531,7 @@ async function refreshMarketsNow(addresses, options = {}) {
       const existing = getToken(address);
       if (!existing) continue;
       const found = grouped.get(address) || [];
-      const records = await attachV4Pairs(address, found, threshold);
+      const records = options.v4 === false ? markMainPair(found) : await attachV4Pairs(address, found, threshold);
       const pooled = Number(existing.liquidity_added) === 1 || Boolean(existing.pair_address) || Number(existing.pair_created_at) > 0;
       if (!records.length && pooled) {
         if (existing.status === "unlisted") noteLiquidityAdded(address);
@@ -615,6 +614,7 @@ async function refreshMarketsNow(addresses, options = {}) {
       }
       updated += 1;
     }
+    if (report) report(Math.min(list.length, index + chunk.length), list.length);
     if (index + 30 < list.length) await sleep(250);
   }
   return updated;

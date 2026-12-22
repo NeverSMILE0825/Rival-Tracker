@@ -13,6 +13,7 @@ import {
 } from "./db.js";
 import { ensureRivalToken, relateToken } from "./relate.js";
 import { notifyPaid } from "./telegram.js";
+import { fetchDex, readDexFeed } from "./dex-feed.js";
 import { nowSec, sleep } from "./util.js";
 
 const ORDER_GAP_MS = 1100;
@@ -33,6 +34,7 @@ let lastBanner = 0;
 let lastRace = 0;
 const bannerMiss = new Map();
 let started = false;
+let lastPaidLimit = 0;
 
 export function watchPaid(address) {
   const token = String(address || "").toLowerCase();
@@ -218,11 +220,9 @@ function nitroDetail(nitro) {
 async function syncOrders(address, baseline) {
   let response;
   try {
-    response = await fetch(`https://api.dexscreener.com/orders/v1/ethereum/${address}`, {
-      signal: AbortSignal.timeout(4000),
-    });
+    response = await fetchDex(`https://api.dexscreener.com/orders/v1/ethereum/${address}`, 4000);
   } catch (error) {
-    console.error("paid orders", error.message);
+    if (error.message !== "Dexscreener HTTP 429") console.error("paid orders", error.message);
     return;
   }
   if (response.status === 429) {
@@ -439,10 +439,7 @@ async function syncFastFeeds(baseline) {
   await Promise.all([
     ...DEX_FEEDS.map(async (url) => {
       try {
-        const response = await fetch(url, { signal: AbortSignal.timeout(4000) });
-        if (!response.ok) return;
-        const payload = await response.json().catch(() => []);
-        const rows = Array.isArray(payload) ? payload : [];
+        const rows = await readDexFeed(url, 8000);
         for (const row of rows) {
           if (String(row.chainId || "") !== "ethereum") continue;
           const address = String(row.tokenAddress || "").toLowerCase();
@@ -451,11 +448,14 @@ async function syncFastFeeds(baseline) {
           else enqueueIdentify(address);
         }
       } catch (error) {
-        console.error("paid feed", error.message);
+        if (error.message !== "Dexscreener HTTP 429" || Date.now() - lastPaidLimit > 60000) {
+          if (error.message === "Dexscreener HTTP 429") lastPaidLimit = Date.now();
+          console.error("paid feed", error.message);
+        }
       }
     }),
-    syncRacePage(baseline, 0, 4000),
-    syncSocialPage(baseline, 0, 4000),
+    syncRacePage(baseline, 0, 8000),
+    syncSocialPage(baseline, 0, 8000),
   ]);
   followOrders([...hits], baseline);
 }

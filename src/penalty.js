@@ -10,6 +10,7 @@ import {
   releaseDexPenalty,
 } from "./db.js";
 import { notifyPenalty } from "./telegram.js";
+import { fetchDex, readDexFeed } from "./dex-feed.js";
 import { nowSec, sleep } from "./util.js";
 
 const FEEDS = [
@@ -24,6 +25,7 @@ const PENALTY_STATUSES = new Set(["rejected", "on-hold"]);
 const STUCK_SEC = 20 * 60;
 
 let started = false;
+let lastPenaltyLimit = 0;
 const queue = [];
 const queued = new Set();
 const checked = new Map();
@@ -77,10 +79,7 @@ function enqueue(chain, address, priority = false) {
 async function pullFeeds() {
   for (const url of FEEDS) {
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(12000) });
-      if (!response.ok) continue;
-      const json = await response.json();
-      const rows = Array.isArray(json) ? json : [];
+      const rows = await readDexFeed(url, 8000);
       for (const item of rows) {
         const chain = String(item?.chainId || "").toLowerCase();
         const address = String(item?.tokenAddress || "").trim();
@@ -88,7 +87,10 @@ async function pullFeeds() {
         enqueue(chain, chain === "ethereum" ? address.toLowerCase() : address, false);
       }
     } catch (error) {
-      console.error("penalty feed", error.message);
+      if (error.message !== "Dexscreener HTTP 429" || Date.now() - lastPenaltyLimit > 60000) {
+        if (error.message === "Dexscreener HTTP 429") lastPenaltyLimit = Date.now();
+        console.error("penalty feed", error.message);
+      }
     }
   }
 }
@@ -112,9 +114,7 @@ function cool(job, seconds) {
 async function inspect(job) {
   let orders = [];
   try {
-    const response = await fetch(`https://api.dexscreener.com/orders/v1/${job.chain}/${job.address}`, {
-      signal: AbortSignal.timeout(12000),
-    });
+    const response = await fetchDex(`https://api.dexscreener.com/orders/v1/${job.chain}/${job.address}`, 12000);
     if (response.status === 429 || response.status === 403) {
       cool(job, 90);
       await sleep(20000);
@@ -132,7 +132,7 @@ async function inspect(job) {
     orders = Array.isArray(json) ? json : json.orders || [];
   } catch (error) {
     cool(job, 60);
-    console.error("penalty orders", error.message);
+    if (error.message !== "Dexscreener HTTP 429") console.error("penalty orders", error.message);
     return;
   }
   checked.set(job.key, nowSec());
@@ -224,9 +224,7 @@ function explain({ status, paidAt, detectedAt, hadApproved, hidden, poolAge, liq
 
 async function tokenPair(chain, address) {
   try {
-    const response = await fetch(`https://api.dexscreener.com/tokens/v1/${chain}/${address}`, {
-      signal: AbortSignal.timeout(12000),
-    });
+    const response = await fetchDex(`https://api.dexscreener.com/tokens/v1/${chain}/${address}`, 12000);
     if (!response.ok) return null;
     const json = await response.json();
     return Array.isArray(json) ? json[0] || null : null;
@@ -237,9 +235,7 @@ async function tokenPair(chain, address) {
 
 async function missingFromSearch(chain, address) {
   try {
-    const response = await fetch(`https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(address)}`, {
-      signal: AbortSignal.timeout(12000),
-    });
+    const response = await fetchDex(`https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(address)}`, 12000);
     if (!response.ok) return false;
     const json = await response.json();
     const pairs = Array.isArray(json?.pairs) ? json.pairs : [];

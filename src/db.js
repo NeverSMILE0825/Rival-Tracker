@@ -95,6 +95,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_fundings_comp ON fundings(competitor_id);
   CREATE INDEX IF NOT EXISTS idx_fundings_dep ON fundings(deployer);
   CREATE INDEX IF NOT EXISTS idx_fundings_comp_dep ON fundings(competitor_id, deployer);
+  CREATE INDEX IF NOT EXISTS idx_fundings_funder ON fundings(funder);
   CREATE TABLE IF NOT EXISTS deployer_rivals (
     deployer TEXT NOT NULL,
     competitor_id INTEGER NOT NULL,
@@ -171,6 +172,12 @@ try {
   db.exec("ALTER TABLE alert_messages ADD COLUMN caption TEXT NOT NULL DEFAULT ''");
 } catch {
   /* the column is already there */
+}
+
+try {
+  db.exec("UPDATE dex_penalties SET address = lower(address) WHERE chain = 'ethereum' AND address != lower(address)");
+} catch {
+  /* a lowercase penalty row is already stored for that order */
 }
 
 if (!db.prepare("SELECT value FROM settings WHERE key = 'deployerRivalsReady'").get()) {
@@ -1436,14 +1443,52 @@ export function recordFunding({ competitorId, deployer, funder, txHash, blockNum
 export function listLaunchWatchers() {
   return db
     .prepare(
-      `SELECT d.address, c.label, c.id AS competitor_id
-       FROM deployers d
-       JOIN deployer_rivals r ON r.deployer = d.address
-       JOIN competitors c ON c.id = r.competitor_id AND c.enabled = 1
-       WHERE d.status IN ('waiting', 'queued', 'launched', 'drained')
-       GROUP BY d.address`,
+      `SELECT f.deployer AS address, c.label, c.id AS competitor_id
+       FROM competitors c
+       CROSS JOIN fundings f INDEXED BY idx_fundings_funder
+       JOIN deployers d ON d.address = f.deployer
+       WHERE c.enabled = 1
+         AND f.funder = c.address
+         AND d.status IN ('waiting', 'queued', 'launched', 'drained')
+       GROUP BY f.deployer`,
     )
     .all();
+}
+
+export function rivalForCreator(creator) {
+  const address = String(creator || "").toLowerCase();
+  if (!/^0x[a-f0-9]{40}$/.test(address)) return null;
+  return db
+    .prepare(
+      `SELECT c.id, c.label, c.address
+       FROM fundings f
+       JOIN competitors c ON c.id = f.competitor_id AND c.enabled = 1
+       WHERE f.deployer = ? AND f.funder = c.address
+       LIMIT 1`,
+    )
+    .get(address) || null;
+}
+
+export function linkGmgnCreator(deployer, competitorId, fundedAt) {
+  const address = String(deployer || "").toLowerCase();
+  const rivalId = Number(competitorId) || 0;
+  if (!/^0x[a-f0-9]{40}$/.test(address) || !rivalId) return;
+  db.prepare("INSERT OR IGNORE INTO deployer_rivals(deployer, competitor_id) VALUES(?, ?)").run(address, rivalId);
+  const existing = db.prepare("SELECT status FROM deployers WHERE address = ?").get(address);
+  if (!existing) {
+    db.prepare(
+      `INSERT INTO deployers(address, status, first_funded_at, note)
+       VALUES(?, 'launched', ?, 'GMGN funding')`,
+    ).run(address, Number(fundedAt) || null);
+    return;
+  }
+  if (existing.status === "ignored") {
+    db.prepare("UPDATE deployers SET status = 'launched', note = '' WHERE address = ?").run(address);
+  }
+}
+
+export function releaseLaunchEvent(address) {
+  db.prepare("DELETE FROM events WHERE kind = 'launch' AND address = ?").run(String(address || "").toLowerCase());
 }
 
 export function listRivalCreators() {
@@ -1483,17 +1528,24 @@ export function queuedDeployers(competitorId, limit) {
     .all(competitorId, limit);
 }
 
+const queuedCountCache = new Map();
+
 export function countQueued(competitorId) {
-  return Number(
+  const id = Number(competitorId) || 0;
+  const cached = queuedCountCache.get(id);
+  if (cached && Date.now() - cached.at < 4000) return cached.n;
+  const n = Number(
     db
       .prepare(
         `SELECT COUNT(*) AS n
-         FROM deployers d
-         WHERE d.status = 'queued'
-           AND d.address IN (SELECT deployer FROM fundings WHERE competitor_id = ?)`,
+         FROM deployer_rivals r
+         JOIN deployers d ON d.address = r.deployer
+         WHERE r.competitor_id = ? AND d.status = 'queued'`,
       )
-      .get(competitorId).n,
+      .get(id).n,
   );
+  queuedCountCache.set(id, { at: Date.now(), n });
+  return n;
 }
 
 export function pageDeployers({ status = "", rivalId = 0, query = "", limit = 50, offset = 0 } = {}) {
@@ -2464,8 +2516,9 @@ export function replaceTokenPairs(tokenAddress, pairs) {
       const key = String(pair.pairAddress || "").toLowerCase();
       if (!key || seen.has(key)) continue;
       seen.add(key);
+      db.prepare("DELETE FROM token_pairs WHERE lower(pair_address) = ?").run(key);
       insert.run(
-        pair.pairAddress,
+        key,
         tokenAddress,
         pair.dex,
         pair.label,
@@ -2499,13 +2552,18 @@ export function countTokensForDeployer(address) {
 }
 
 export function pruneLargeFundings(maxWei) {
-  const limit = BigInt(maxWei);
-  const rows = db.prepare("SELECT id, competitor_id, deployer, value_wei FROM fundings").all();
+  const limit = BigInt(maxWei).toString();
+  const rows = db
+    .prepare(
+      `SELECT id, competitor_id, deployer, value_wei FROM fundings
+       WHERE length(value_wei) > length(?)
+          OR (length(value_wei) = length(?) AND value_wei > ?)`,
+    )
+    .all(limit, limit, limit);
   const remove = db.prepare("DELETE FROM fundings WHERE id = ?");
   const dropPair = db.prepare("DELETE FROM deployer_rivals WHERE deployer = ? AND competitor_id = ?");
   const pairLeft = db.prepare("SELECT 1 AS ok FROM fundings WHERE competitor_id = ? AND deployer = ? LIMIT 1");
   for (const row of rows) {
-    if (BigInt(row.value_wei) <= limit) continue;
     if (countTokensForDeployer(row.deployer) === 0) {
       remove.run(row.id);
       if (!pairLeft.get(row.competitor_id, row.deployer)) dropPair.run(row.deployer, row.competitor_id);
@@ -2513,9 +2571,10 @@ export function pruneLargeFundings(maxWei) {
   }
   const orphans = db
     .prepare(
-      `SELECT address FROM deployers
-       WHERE address NOT IN (SELECT deployer FROM fundings)
-         AND address NOT IN (SELECT deployer FROM tokens)`,
+      `SELECT d.address FROM deployers d
+       WHERE NOT EXISTS (SELECT 1 FROM fundings f WHERE f.deployer = d.address)
+         AND NOT EXISTS (SELECT 1 FROM tokens t WHERE t.deployer = d.address)
+       LIMIT 400`,
     )
     .all();
   const removeDeployer = db.prepare("DELETE FROM deployers WHERE address = ?");
@@ -3235,7 +3294,7 @@ export function dexPenaltyCounts() {
     .prepare(
       `SELECT r.competitor_id AS id, COUNT(DISTINCT p.address) AS n
        FROM dex_penalties p
-       JOIN tokens t ON lower(t.address) = p.address
+       JOIN tokens t ON t.address = p.address
        JOIN deployer_rivals r ON r.deployer = t.deployer
        WHERE p.chain = 'ethereum' AND ${openPenaltyWhere("p")}
        GROUP BY r.competitor_id`,
@@ -3273,7 +3332,7 @@ export function listDexPenalties() {
               liquidity_usd, market_cap, hidden,
               (SELECT r.competitor_id FROM tokens t
                 JOIN deployer_rivals r ON r.deployer = t.deployer
-                WHERE lower(t.address) = dex_penalties.address LIMIT 1) AS competitor_id,
+                WHERE t.address = dex_penalties.address LIMIT 1) AS competitor_id,
               (SELECT t.rival_id FROM sol_tokens t WHERE t.address = dex_penalties.address) AS rival_id
        FROM dex_penalties
        WHERE ${openPenaltyWhere()}
@@ -3394,7 +3453,13 @@ export function solSnapshot() {
   };
 }
 
-export function snapshot() {
+function breathe() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+export async function snapshot(onStep = () => {}) {
+  onStep(8, "Reading rival counts");
+  await breathe();
   const { deployerStatus, tokenStatus, trackedByRival } = loadSnapshotCounts();
   const dayboard = new Map(rivalDayboard().map((row) => [row.id, row]));
   const penalties = dexPenaltyCounts().ethereum;
@@ -3417,6 +3482,8 @@ export function snapshot() {
     };
   });
 
+  onStep(22, "Reading funded wallets");
+  await breathe();
   const deployerRows = db
     .prepare(
       `SELECT * FROM deployers
@@ -3426,6 +3493,8 @@ export function snapshot() {
        LIMIT 2000`,
     )
     .all();
+  onStep(40, "Reading tokens");
+  await breathe();
   const tokenRows = db.prepare("SELECT * FROM tokens ORDER BY COALESCE(pair_created_at, created_at) DESC").all();
   const fundingByDeployer = fundingsFor([
     ...deployerRows.map((deployer) => deployer.address),
@@ -3436,6 +3505,8 @@ export function snapshot() {
     fundings: fundingByDeployer.get(deployer.address) || [],
   }));
 
+  onStep(58, "Reading pools and payments");
+  await breathe();
   const pairRows = db.prepare("SELECT * FROM token_pairs").all();
   const pairsByToken = new Map();
   for (const pair of pairRows) {
@@ -3460,6 +3531,8 @@ export function snapshot() {
     gmgnByToken.set(activity.token_address, list);
   }
 
+  onStep(74, "Matching tokens to rivals");
+  await breathe();
   const tokens = tokenRows.map((token) => ({
     ...token,
     fundings: fundingByDeployer.get(token.deployer) || [],
@@ -3468,6 +3541,8 @@ export function snapshot() {
     gmgnActivity: gmgnByToken.get(token.address) || [],
   }));
 
+  onStep(88, "Reading recent alerts");
+  await breathe();
   const events = db.prepare("SELECT * FROM events ORDER BY id DESC LIMIT 40").all();
   const unseen = Number(db.prepare("SELECT COUNT(*) AS n FROM events WHERE seen = 0").get().n);
   const counts = {
@@ -3486,11 +3561,13 @@ export function snapshot() {
     unseen,
   };
 
+  onStep(92, "Reading settings and Solana");
+  await breathe();
   const settings = getSettings();
   const etherscanKeys = parseApiKeys(settings.etherscanApiKey);
   const preview = etherscanKeys.slice(0, 4).map((key) => `${key.slice(0, 3)}…${key.slice(-4)}`);
   const extra = etherscanKeys.length > preview.length ? ` +${etherscanKeys.length - preview.length} more` : "";
-  return {
+  const body = {
     competitors,
     desk: overviewDesk(),
     buyers: listBuyers(),
@@ -3559,6 +3636,8 @@ export function snapshot() {
     })),
     solana: solSnapshot(),
   };
+  onStep(100, "Ready");
+  return body;
 }
 
 export function deployerDetail(address) {
