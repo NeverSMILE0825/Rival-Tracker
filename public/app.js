@@ -660,65 +660,135 @@ function viewOverview() {
     const diff = (Number(b.day?.launches) || 0) - (Number(a.day?.launches) || 0);
     return diff || String(a.label).localeCompare(String(b.label));
   });
-  const tokens = [...(state.data.tokens || [])].sort((a, b) => Number(launchedAt(b)) - Number(launchedAt(a))).slice(0, 12);
+  const tokens = [...(state.data.tokens || [])].sort((a, b) => Number(launchedAt(b)) - Number(launchedAt(a)));
   const buyers = new Map((desk.touched || []).map((row) => [String(row.address || "").toLowerCase(), row.label || ""]));
   const counts = state.data.counts || {};
   const featured = tokens.find((token) => token.banner_url) || tokens.find((token) => Number(token.market_cap) > 0) || tokens[0];
+  const solTokens = solData().tokens || [];
+  const solCount = (status) => solTokens.filter((token) => token.status === status).length;
+  const maxLaunch = Math.max(1, ...rivals.map((rival) => Number(rival.day?.launches) || 0));
+  const scan = state.data.scan || {};
+  const current = (state.data.competitors || []).find((rival) => rival.id === scan.competitorId);
+  const scanText = scan.running
+    ? `${scan.label || "Rival"} · ${current ? scanPercentOf(current) : 0}% · ${scan.note || "Working"}`
+    : scan.note || "Scan is idle";
   return `
-    <div class="stage">
-      <section class="hero">
-        <div class="hero-copy">
-          <h2>Rival<br><span>Tracker</span></h2>
-          <p>Live launches, the rivals behind them, and the wallets still waiting to deploy.</p>
-        </div>
-        ${featureCard(featured, desk, paid, gap)}
+    <div class="desk-screen">
+      <section class="desk-kpis" aria-label="Desk status">
+        ${deskKpi("Launches", launches.toLocaleString(), "Last 24 hours", "cyan")}
+        ${deskKpi("Live", Number(counts.live || 0).toLocaleString(), "Market cap $20K+", "green")}
+        ${deskKpi("Thin", Number(counts.thin || 0).toLocaleString(), "Market cap $3K–$20K", "amber")}
+        ${deskKpi("Rugged", Number(counts.rugged || 0).toLocaleString(), "Market cap under $3K", "red")}
+        ${deskKpi("Waiting", Number(counts.waiting || 0).toLocaleString(), "Funded, not launched", "blue")}
+        ${deskKpi("Buys", Number(desk.buys || 0).toLocaleString(), "Watched trades, 24h", "cyan")}
       </section>
-      <section class="strip" aria-label="Desk coverage">
-        <div><strong>${esc(Number(counts.rivals || rivals.length).toLocaleString())}</strong><span>rivals tracked</span></div>
-        <div><strong>${esc(Number(counts.tokens || 0).toLocaleString())}</strong><span>tokens on the desk</span></div>
-        <div><strong>${esc(Number(counts.waiting || 0).toLocaleString())}</strong><span>wallets still waiting</span></div>
-        <div><strong>${esc(launches.toLocaleString())}</strong><span>launches, last 24 hours</span></div>
-      </section>
-      <section class="boards">
-        <div class="board">
-          <div class="board-head">
-            <div><p class="kicker">Rivals</p><h3>Active in the last 24 hours</h3></div>
-            <button class="panel-link" type="button" data-act="route" data-route="rivals">View rivals</button>
-          </div>
-          <div class="board-list">
-            ${rivals.length ? rivals.slice(0, 8).map((rival, index) => deskRival(rival, index)).join("") : `<p class="muted">No rivals yet.</p>`}
-          </div>
-        </div>
-        <div class="board">
-          <div class="board-head">
+      <section class="desk-mid">
+        <div class="desk-card">
+          <div class="desk-card-head">
             <div><p class="kicker">Launches</p><h3>Newest tokens</h3></div>
             <button class="panel-link" type="button" data-act="desk-tokens">View tokens</button>
           </div>
-          <div class="board-list">
-            ${tokens.length ? tokens.slice(0, 8).map((token, index) => deskLaunch(token, buyers, index)).join("") : `<p class="muted">No tokens yet.</p>`}
+          <div class="desk-rows">
+            ${tokens.length ? tokens.slice(0, 6).map((token, index) => deskLaunch(token, buyers, index)).join("") : `<p class="muted">No tokens yet.</p>`}
           </div>
         </div>
+        <aside class="desk-card desk-status">
+          <div class="desk-card-head">
+            <div><p class="kicker">Now</p><h3>${desk.hot ? esc(desk.hot.label) : "Desk status"}</h3></div>
+            <span class="desk-pill ${state.data.settings?.live === "1" ? "on" : ""}">${state.data.settings?.live === "1" ? "Live" : "Live off"}</span>
+          </div>
+          ${featured ? `<button class="desk-feature" type="button" data-act="drawer-token" data-address="${esc(featured.address)}">
+            <b>$${esc(featured.symbol || "TOKEN")}</b>
+            <span>${esc(featured.status || "unlisted")}</span>
+            <em>${esc(formatCap(featured.market_cap) || "—")}</em>
+          </button>` : ""}
+          <div class="desk-facts">
+            ${deskFact("Most active", desk.hot ? `${desk.hot.launches || 0} launches` : "—")}
+            ${deskFact("Paid or Nitro", paid)}
+            ${deskFact("Funding to launch", gap)}
+            ${deskFact("Fast Mode", state.data.settings?.fastMode === "1" ? "On" : "Off")}
+          </div>
+          <p class="desk-scan"><span class="dot ${scan.running ? "run" : "live"}"></span>${esc(scanText)}</p>
+        </aside>
       </section>
-      <section class="board waiting-board">
-        <div class="board-head">
-          <div><p class="kicker">Waiting</p><h3>Funded, not launched yet</h3></div>
-          <button class="panel-link" type="button" data-act="desk-waiting">View waiting</button>
+      <section class="desk-bottom">
+        <div class="desk-card">
+          <div class="desk-card-head">
+            <div><p class="kicker">Rivals</p><h3>Launches, 24 hours</h3></div>
+            <button class="panel-link" type="button" data-act="route" data-route="rivals">View rivals</button>
+          </div>
+          <div class="desk-bars">
+            ${rivals.length ? rivals.map((rival) => deskRivalBar(rival, maxLaunch)).join("") : `<p class="muted">No rivals yet.</p>`}
+          </div>
         </div>
-        <div class="board-list waiting-list">
-          ${(desk.fresh || []).length ? desk.fresh.slice(0, 6).map((wallet, index) => deskFresh(wallet, index)).join("") : `<p class="muted">No wallet funded in the last 24 hours is still waiting.</p>`}
+        <div class="desk-card">
+          <div class="desk-card-head">
+            <div><p class="kicker">Ethereum</p><h3>Token status</h3></div>
+            <button class="panel-link" type="button" data-act="desk-tokens">View tokens</button>
+          </div>
+          ${deskStatusMix([
+            ["Live", counts.live, "green"],
+            ["Thin", counts.thin, "amber"],
+            ["Rugged", counts.rugged, "red"],
+            ["Unlisted", counts.unlisted, "blue"],
+          ])}
+        </div>
+        <div class="desk-card">
+          <div class="desk-card-head">
+            <div><p class="kicker">Waiting</p><h3>Funded wallets</h3></div>
+            <button class="panel-link" type="button" data-act="desk-waiting">View waiting</button>
+          </div>
+          <div class="desk-rows">
+            ${(desk.fresh || []).length ? desk.fresh.slice(0, 5).map((wallet, index) => deskFresh(wallet, index)).join("") : `<p class="muted">No wallet funded in the last 24 hours is still waiting.</p>`}
+          </div>
+        </div>
+        <div class="desk-card">
+          <div class="desk-card-head">
+            <div><p class="kicker">Solana</p><h3>Token status</h3></div>
+            <button class="panel-link" type="button" data-act="route" data-route="rivals">View rivals</button>
+          </div>
+          ${deskStatusMix([
+            ["Live", solCount("live"), "green"],
+            ["Thin", solCount("thin"), "amber"],
+            ["Rugged", solCount("rugged"), "red"],
+            ["Unlisted", solCount("unlisted"), "blue"],
+          ])}
+          <p class="desk-foot">${esc(String((solData().rivals || []).length))} Solana rivals · ${esc(solTokens.length.toLocaleString())} tokens</p>
         </div>
       </section>
-      <section class="deeper">
-        <p class="kicker">Go deeper</p>
-        <h3>Explore the desk</h3>
-        ${deeperRow("tokens", "Tokens", "Launches, pools, liquidity, and paid listings", "01")}
-        ${deeperRow("waiting", "Waiting", "Funded wallets that have not deployed", "02")}
-        ${deeperRow("buyers", "Buyers", "Buys and sells on rival tokens", "03")}
-        ${deeperRow("trends", "Trends", "Names spreading across new pairs", "04")}
-        ${deeperRow("rivals", "Rivals", "The wallets you follow", "05")}
-        ${deeperRow("settings", "Settings", "Scan, alerts, income lines, and reports", "06")}
-      </section>
+      <p class="desk-clock">Clocks UTC+9</p>
     </div>`;
+}
+
+function deskKpi(label, value, note, tone) {
+  return `<article class="desk-kpi ${tone}">
+    <span>${esc(label)}</span>
+    <strong>${esc(value)}</strong>
+    <small>${esc(note)}</small>
+  </article>`;
+}
+
+function deskFact(label, value) {
+  return `<div><span>${esc(label)}</span><b>${esc(value)}</b></div>`;
+}
+
+function deskRivalBar(rival, maxLaunch) {
+  const launches = Number(rival.day?.launches) || 0;
+  const width = Math.max(launches ? 6 : 0, Math.round((launches / maxLaunch) * 100));
+  return `<button class="desk-bar" type="button" data-act="desk-rival" data-id="${esc(rival.id)}">
+    <span>${esc(rival.label)}</span>
+    <i><b style="width:${width}%;background:${esc(rival.color || "#2ec8ea")}"></b></i>
+    <em>${esc(String(launches))}</em>
+  </button>`;
+}
+
+function deskStatusMix(rows) {
+  const total = rows.reduce((sum, row) => sum + (Number(row[1]) || 0), 0) || 1;
+  return `<div class="desk-mix">${rows.map(([label, value, tone]) => {
+    const count = Number(value) || 0;
+    const width = Math.round((count / total) * 100);
+    return `<div class="desk-mix-row ${tone}"><span>${esc(label)}</span><i><b style="width:${width}%"></b></i><em>${esc(count.toLocaleString())}</em></div>`;
+  }).join("")}</div>`;
 }
 
 function featureCard(token, desk, paid, gap) {
