@@ -111,7 +111,7 @@ app.get("/api/work", (_req, res) => {
 app.get("/api/snapshot", async (_req, res) => {
   try {
     const now = Date.now();
-    if (snapshotCache && now - snapshotCache.at <= 8000) return res.json(snapshotCache.body);
+    if (snapshotCache && now - snapshotCache.at <= 8000) return res.json({ ...snapshotCache.body, now: detectNow() });
     if (!snapshotBusy) {
       snapshotBusy = publicSnapshot()
         .then((body) => {
@@ -126,7 +126,7 @@ app.get("/api/snapshot", async (_req, res) => {
           snapshotBusy = null;
         });
     }
-    res.json(await snapshotBusy);
+    res.json({ ...(await snapshotBusy), now: detectNow() });
   } catch (error) {
     res.status(500).json({ error: error.message || "Tracker data could not be loaded." });
   }

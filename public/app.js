@@ -43,14 +43,24 @@ const state = {
 };
 
 const TITLES = {
-  overview: ["Overview", "What launched, which rival is active, and which wallets are still waiting."],
-  waiting: ["Waiting to launch", "Fresh wallets that received ETH from a rival and have not deployed a token."],
-  tokens: ["Tokens", "Tokens deployed by those funded wallets, with pool, liquidity, and Dextools."],
-  rivals: ["Rivals", "Add, rename, or remove the wallets you want to follow."],
-  buyers: ["Buyers", "Wallets to follow when they buy or sell a rival token. Tracking runs on its own and does not wait on launch detection."],
-  trends: ["Trends", "Every ETH and WETH pair on Dextools live, grouped by the name or ticker they share."],
-  settings: ["Settings", "Scan, funding, Etherscan, Telegram, buyers, and trends."],
+  overview: ["Overview", "Launches, rival activity, token status, and wallets still waiting, on one screen."],
+  waiting: ["Waiting", "Wallets a rival funded that have not launched a token yet."],
+  tokens: ["Tokens", "Rival launches, with market-cap status and liquidity."],
+  rivals: ["Rivals", "Each followed wallet, with live, thin, rugged, and waiting counts."],
+  buyers: ["Buyers", "Watched wallets buying or selling a rival token."],
+  trends: ["Trends", "Names and tickers repeating across new ETH and WETH pairs."],
+  settings: ["Settings", "Scan window, funding rules, alerts, and report clocks."],
 };
+
+const NAV_ITEMS = [
+  ["overview", "Overview", "All status on one screen"],
+  ["waiting", "Waiting", "Funded, no token"],
+  ["tokens", "Tokens", "Launches and market cap"],
+  ["rivals", "Rivals", "Each wallet's token status"],
+  ["buyers", "Buyers", "Buys and sells to watch"],
+  ["trends", "Trends", "Names repeating on new pairs"],
+  ["settings", "Settings", "Scan, alerts, and clocks"],
+];
 
 const COLORS = ["#d6f25c", "#ffb020", "#8eb6ff", "#c9a6ff", "#79e3d6", "#ff8f70", "#ffd6e0", "#ffffff"];
 
@@ -151,9 +161,24 @@ function formatKst(unix, withYear = false) {
   return `${day} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`;
 }
 
+function deskNow() {
+  const chain = Number(state.data?.now);
+  return chain > 0 ? chain : Math.floor(Date.now() / 1000);
+}
+
+function formatTableTime(unix) {
+  if (!unix) return "—";
+  const date = new Date((Number(unix) + zoneOffset() * 3600) * 1000);
+  const now = new Date((deskNow() + zoneOffset() * 3600) * 1000);
+  const pad = (value) => String(value).padStart(2, "0");
+  const clock = `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
+  if (date.getUTCFullYear() === now.getUTCFullYear() && date.getUTCMonth() === now.getUTCMonth() && date.getUTCDate() === now.getUTCDate()) return clock;
+  return `${pad(date.getUTCMonth() + 1)}/${pad(date.getUTCDate())} ${clock}`;
+}
+
 function formatAge(unix) {
   if (!unix) return "—";
-  const seconds = Math.max(0, Math.floor(Date.now() / 1000) - Number(unix));
+  const seconds = Math.max(0, deskNow() - Number(unix));
   const minutes = Math.floor(seconds / 60);
   const hours = Math.floor(minutes / 60);
   const days = Math.floor(hours / 24);
@@ -182,6 +207,16 @@ function formatSol(lamports) {
   const whole = value / 1000000000n;
   const frac = (value % 1000000000n).toString().padStart(9, "0").replace(/0+$/, "");
   return frac ? `${whole}.${frac}` : String(whole);
+}
+
+function formatSolShort(lamports) {
+  const text = formatSol(lamports);
+  if (!text) return "";
+  const value = Number(text);
+  if (!Number.isFinite(value)) return text;
+  if (value >= 100) return value.toFixed(1);
+  if (value >= 1) return value.toFixed(3).replace(/0+$/, "").replace(/\.$/, "");
+  return value.toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
 }
 
 function formatSolPnl(launchLamports, rugLamports) {
@@ -415,20 +450,28 @@ function paint() {
   if (!document.getElementById("view")) {
     document.getElementById("app").innerHTML = `
       <div class="shell">
-        <header class="topbar">
+        <aside class="sidebar">
           <button class="brand" type="button" data-act="route" data-route="overview" aria-label="Rival Tracker"><span>Rivals</span><span class="brand-accent">Tracker</span></button>
           <nav class="nav" id="nav"></nav>
-          <div class="actions" id="actions"></div>
-        </header>
-        <main class="main">
-          <div class="page-head">
-            <p class="kicker" id="eyebrow"></p>
-            <h2 id="title"></h2>
-            <p class="sub" id="sub"></p>
-          </div>
-          <div class="scanline" id="scanline"></div>
-          <div id="view"></div>
-        </main>
+          <p class="side-clock">Clocks UTC+9</p>
+        </aside>
+        <div class="workspace">
+          <header class="topbar">
+            <div class="top-copy">
+              <p class="kicker" id="eyebrow"></p>
+              <h1 id="top-title">Overview</h1>
+            </div>
+            <div class="actions" id="actions"></div>
+          </header>
+          <main class="main">
+            <div class="page-head">
+              <h2 id="title"></h2>
+              <p class="sub" id="sub"></p>
+            </div>
+            <div class="scanline" id="scanline"></div>
+            <div id="view"></div>
+          </main>
+        </div>
       </div>`;
     if (!document.documentElement.dataset.bound) {
       document.body.addEventListener("click", (event) => {
@@ -483,20 +526,18 @@ function paint() {
 
 function paintNav() {
   const counts = state.data.counts;
-  const items = [
-    ["overview", "Overview", ""],
-    ["waiting", "Waiting", counts.waiting],
-    ["tokens", "Tokens", counts.tokens],
-    ["rivals", "Rivals", counts.rivals],
-    ["buyers", "Buyers", counts.buyers || 0],
-    ["trends", "Trends", ""],
-    ["settings", "Settings", ""],
-  ];
-  const html = items
-    .map(
-      ([id, label]) =>
-        `<button data-act="route" data-route="${id}" class="${state.route === id ? "active" : ""}"><span>${label}</span></button>`,
-    )
+  const badges = {
+    waiting: counts.waiting,
+    tokens: counts.tokens,
+    rivals: counts.rivals,
+    buyers: counts.buyers || 0,
+  };
+  const html = NAV_ITEMS
+    .map(([id, label, note]) => {
+      const count = badges[id];
+      const badge = count == null || count === "" ? "" : `<em class="count">${esc(Number(count).toLocaleString())}</em>`;
+      return `<button data-act="route" data-route="${id}" class="${state.route === id ? "active" : ""}"><span><b>${label}</b><small>${note}</small></span>${badge}</button>`;
+    })
     .join("");
   const node = document.getElementById("nav");
   if (node.dataset.sig === html) return;
@@ -576,6 +617,8 @@ function paintView() {
   document.getElementById("eyebrow").textContent = EYEBROWS[state.route] || "Live desk";
   document.getElementById("title").textContent = title;
   document.getElementById("sub").textContent = sub;
+  const topTitle = document.getElementById("top-title");
+  if (topTitle) topTitle.textContent = title;
   captureSettingsDraft();
   const view = document.getElementById("view");
   const scroller = view.querySelector(".table-scroll");
@@ -672,10 +715,13 @@ function viewOverview() {
   const scanText = scan.running
     ? `${scan.label || "Rival"} · ${current ? scanPercentOf(current) : 0}% · ${scan.note || "Working"}`
     : scan.note || "Scan is idle";
+  const series = launchSeries(tokens);
+  const newest = tokens[0];
+  const events = (state.data.events || []).slice(0, 4);
   return `
     <div class="desk-screen">
       <section class="desk-kpis" aria-label="Desk status">
-        ${deskKpi("Launches", launches.toLocaleString(), "Last 24 hours", "cyan")}
+        ${deskKpi("Launches", launches.toLocaleString(), "Last 24 hours", "cyan", series.map((row) => row.count))}
         ${deskKpi("Live", Number(counts.live || 0).toLocaleString(), "Market cap $20K+", "green")}
         ${deskKpi("Thin", Number(counts.thin || 0).toLocaleString(), "Market cap $3K–$20K", "amber")}
         ${deskKpi("Rugged", Number(counts.rugged || 0).toLocaleString(), "Market cap under $3K", "red")}
@@ -685,30 +731,34 @@ function viewOverview() {
       <section class="desk-mid">
         <div class="desk-card">
           <div class="desk-card-head">
-            <div><p class="kicker">Launches</p><h3>Newest tokens</h3></div>
+            <div><p class="kicker">Launches</p><h3>Last 24 hours</h3></div>
             <button class="panel-link" type="button" data-act="desk-tokens">View tokens</button>
           </div>
-          <div class="desk-rows">
-            ${tokens.length ? tokens.slice(0, 6).map((token, index) => deskLaunch(token, buyers, index)).join("") : `<p class="muted">No tokens yet.</p>`}
+          ${launchChart(series)}
+          <div class="desk-rows desk-latest">
+            ${tokens.length ? tokens.slice(0, 3).map((token, index) => deskLaunch(token, buyers, index)).join("") : `<p class="muted">No tokens yet.</p>`}
           </div>
         </div>
         <aside class="desk-card desk-status">
           <div class="desk-card-head">
-            <div><p class="kicker">Now</p><h3>${desk.hot ? esc(desk.hot.label) : "Desk status"}</h3></div>
+            <div><p class="kicker">Insight</p><h3>${newest ? `$${esc(newest.symbol || "TOKEN")}` : "Desk status"}</h3></div>
             <span class="desk-pill ${state.data.settings?.live === "1" ? "on" : ""}">${state.data.settings?.live === "1" ? "Live" : "Live off"}</span>
           </div>
-          ${featured ? `<button class="desk-feature" type="button" data-act="drawer-token" data-address="${esc(featured.address)}">
-            <b>$${esc(featured.symbol || "TOKEN")}</b>
-            <span>${esc(featured.status || "unlisted")}</span>
-            <em>${esc(formatCap(featured.market_cap) || "—")}</em>
+          ${newest ? `<button class="desk-feature" type="button" data-act="drawer-token" data-address="${esc(newest.address)}">
+            <b>$${esc(newest.symbol || "TOKEN")}</b>
+            <span>${esc(newest.status || "unlisted")}</span>
+            <em>${esc(formatCap(newest.market_cap) || "—")}</em>
           </button>` : ""}
           <div class="desk-facts">
-            ${deskFact("Most active", desk.hot ? `${desk.hot.launches || 0} launches` : "—")}
+            ${deskFact("Most active", desk.hot ? `${desk.hot.label} · ${desk.hot.launches || 0}` : "—")}
             ${deskFact("Paid or Nitro", paid)}
             ${deskFact("Funding to launch", gap)}
             ${deskFact("Fast Mode", state.data.settings?.fastMode === "1" ? "On" : "Off")}
           </div>
           <p class="desk-scan"><span class="dot ${scan.running ? "run" : "live"}"></span>${esc(scanText)}</p>
+          <div class="desk-events">
+            ${events.length ? events.map((event) => `<p><b>${esc(event.kind || "event")}</b><span>${esc(event.message || "")}</span></p>`).join("") : `<p class="muted">No recent desk events.</p>`}
+          </div>
         </aside>
       </section>
       <section class="desk-bottom">
@@ -723,14 +773,22 @@ function viewOverview() {
         </div>
         <div class="desk-card">
           <div class="desk-card-head">
-            <div><p class="kicker">Ethereum</p><h3>Token status</h3></div>
+            <div><p class="kicker">Status</p><h3>Ethereum and Solana</h3></div>
             <button class="panel-link" type="button" data-act="desk-tokens">View tokens</button>
           </div>
+          <p class="desk-foot">Ethereum · live $20K+, thin $3K–$20K, rugged under $3K</p>
           ${deskStatusMix([
             ["Live", counts.live, "green"],
             ["Thin", counts.thin, "amber"],
             ["Rugged", counts.rugged, "red"],
             ["Unlisted", counts.unlisted, "blue"],
+          ])}
+          <p class="desk-foot">${esc(String((solData().rivals || []).length))} Solana rivals · ${esc(solTokens.length.toLocaleString())} tokens</p>
+          ${deskStatusMix([
+            ["Live", solCount("live"), "green"],
+            ["Thin", solCount("thin"), "amber"],
+            ["Rugged", solCount("rugged"), "red"],
+            ["Unlisted", solCount("unlisted"), "blue"],
           ])}
         </div>
         <div class="desk-card">
@@ -739,33 +797,81 @@ function viewOverview() {
             <button class="panel-link" type="button" data-act="desk-waiting">View waiting</button>
           </div>
           <div class="desk-rows">
-            ${(desk.fresh || []).length ? desk.fresh.slice(0, 5).map((wallet, index) => deskFresh(wallet, index)).join("") : `<p class="muted">No wallet funded in the last 24 hours is still waiting.</p>`}
+            ${(desk.fresh || []).length ? desk.fresh.slice(0, 4).map((wallet, index) => deskFresh(wallet, index)).join("") : `<p class="muted">No wallet funded in the last 24 hours is still waiting.</p>`}
           </div>
-        </div>
-        <div class="desk-card">
-          <div class="desk-card-head">
-            <div><p class="kicker">Solana</p><h3>Token status</h3></div>
-            <button class="panel-link" type="button" data-act="route" data-route="rivals">View rivals</button>
-          </div>
-          ${deskStatusMix([
-            ["Live", solCount("live"), "green"],
-            ["Thin", solCount("thin"), "amber"],
-            ["Rugged", solCount("rugged"), "red"],
-            ["Unlisted", solCount("unlisted"), "blue"],
-          ])}
-          <p class="desk-foot">${esc(String((solData().rivals || []).length))} Solana rivals · ${esc(solTokens.length.toLocaleString())} tokens</p>
         </div>
       </section>
-      <p class="desk-clock">Clocks UTC+9</p>
     </div>`;
 }
 
-function deskKpi(label, value, note, tone) {
+function deskKpi(label, value, note, tone, spark) {
   return `<article class="desk-kpi ${tone}">
     <span>${esc(label)}</span>
     <strong>${esc(value)}</strong>
     <small>${esc(note)}</small>
+    ${spark ? sparkline(spark) : ""}
   </article>`;
+}
+
+function launchSeries(tokens) {
+  const now = deskNow();
+  const start = now - 24 * 3600;
+  const buckets = Array.from({ length: 24 }, (_, index) => ({ at: start + index * 3600, count: 0 }));
+  for (const token of tokens || []) {
+    const at = Number(launchedAt(token)) || 0;
+    if (at < start || at > now + 180) continue;
+    const index = Math.min(23, Math.max(0, Math.floor((at - start) / 3600)));
+    buckets[index].count += 1;
+  }
+  return buckets;
+}
+
+function sparkline(values) {
+  const max = Math.max(1, ...values);
+  const width = 92;
+  const height = 26;
+  const points = values.map((value, index) => {
+    const x = values.length === 1 ? 0 : (index / (values.length - 1)) * width;
+    const y = height - (value / max) * (height - 3) - 1;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(" ");
+  return `<svg class="spark" viewBox="0 0 ${width} ${height}" aria-hidden="true"><polyline fill="none" stroke="currentColor" stroke-width="1.8" points="${points}"/></svg>`;
+}
+
+function hourLabel(unix) {
+  const date = new Date((Number(unix) + zoneOffset() * 3600) * 1000);
+  return `${String(date.getUTCHours()).padStart(2, "0")}:00`;
+}
+
+function launchChart(series) {
+  const max = Math.max(1, ...series.map((row) => row.count));
+  const width = 640;
+  const height = 168;
+  const left = 28;
+  const top = 10;
+  const bottom = 22;
+  const innerW = width - left - 8;
+  const innerH = height - top - bottom;
+  const points = series.map((row, index) => {
+    const x = left + (index / Math.max(1, series.length - 1)) * innerW;
+    const y = top + innerH - (row.count / max) * innerH;
+    return { x, y, row };
+  });
+  const line = points.map((point) => `${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(" ");
+  const area = `${left},${top + innerH} ${line} ${left + innerW},${top + innerH}`;
+  const ticks = [0, 8, 16].map((index) => {
+    const point = points[index];
+    return `<text x="${point.x.toFixed(1)}" y="${height - 4}" text-anchor="middle">${esc(hourLabel(point.row.at))}</text>`;
+  }).join("");
+  const dots = points.filter((point) => point.row.count === max || point.row.count > 0 && point === points[points.length - 1]).slice(-2).map((point) => `<circle cx="${point.x.toFixed(1)}" cy="${point.y.toFixed(1)}" r="3.2"/>`).join("");
+  return `<svg class="launch-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Rival launches over the last 24 hours">
+    <text x="0" y="${top + 8}">${max}</text>
+    <text x="0" y="${top + innerH}">0</text>
+    <polygon points="${area}"></polygon>
+    <polyline points="${line}"></polyline>
+    ${dots}
+    ${ticks}
+  </svg>`;
 }
 
 function deskFact(label, value) {
@@ -996,6 +1102,7 @@ function viewWallets() {
       <select class="search" data-act="rival" style="width:180px">${rivalOptions()}</select>
       <input class="search" data-act="query" placeholder="Search wallet or rival" value="${esc(state.query)}" />
     </div>
+    <p class="status-legend">Waiting means funded and no token yet. Checking means the wallet is still being read. Drained means the ETH left. Launched means this wallet deployed a token.</p>
     ${dataTable(
       ["Status", "Wallet", "Rival", "Funded", "Balance", `When (${zoneLabel()})`, "Age", ""],
       listed.rows,
@@ -1040,36 +1147,11 @@ function viewSolRivals() {
     <div class="toolbar">
       <div class="chips">${chainChips("rivalChain")}</div>
       ${iconAction({ kind: "add", label: "Add rival", act: "add-sol" })}
-      <span class="muted">Matched by the funding wallet and every dev wallet it pays. Live $20K+ · Thin $3K–$20K · Rugged under $3K</span>
+      <span class="muted">Matched by the funding wallet and every dev wallet it pays.</span>
     </div>
-    <div class="table-panel rival-board sol-board">
-      <div class="table-scroll">
-        <table>
-          <colgroup>
-            <col style="width:15%" /><col style="width:10%" /><col style="width:7%" /><col style="width:6%" />
-            <col style="width:6%" /><col style="width:6%" /><col style="width:6%" /><col style="width:6%" />
-            <col style="width:7%" /><col style="width:16%" /><col style="width:15%" />
-          </colgroup>
-          <thead>
-            <tr>
-              <th>Rival</th>
-              <th>Watch</th>
-              <th class="num" title="This rival's tokens with a Dexscreener order rejected, on hold, or still unpublished">Penalty</th>
-              <th class="num" title="Market cap $20K or more">Live</th>
-              <th class="num" title="Market cap $3K up to $20K">Thin</th>
-              <th class="num" title="Market cap under $3K">Rugged</th>
-              <th class="num" title="No market cap yet">No pool</th>
-              <th class="num">Tokens</th>
-              <th class="num">24h</th>
-              <th>Latest</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            ${rivals.length ? rivals.map(solRivalRow).join("") : `<tr><td colspan="11"><div class="empty"><h3>No Solana rivals yet</h3><p>Add a dev wallet. New launches, paid updates, and rugs show up here.</p></div></td></tr>`}
-          </tbody>
-        </table>
-      </div>
+    <p class="status-legend">Each card is one Solana rival. Live $20K+ · Thin $3K–$20K · Rugged under $3K. Penalty counts Dexscreener orders that were rejected or held.</p>
+    <div class="rival-cards sol-board">
+      ${rivals.length ? rivals.map(solRivalCard).join("") : `<div class="empty"><h3>No Solana rivals yet</h3><p>Add a dev wallet. New launches, paid updates, and rugs show up here.</p></div>`}
     </div>`;
 }
 
@@ -1119,11 +1201,15 @@ function solLatestCell(rival, token) {
   return `<button class="sol-latest" type="button" data-act="sol-rival-tokens" data-id="${rival.id}" title="${esc(title)}"><b>${esc(token.symbol || token.name || "Token")}</b><span><i class="pill ${esc(token.status || "unlisted")}">${esc(status)}</i> ${esc(cap)} · ${esc(formatAge(token.created_at))}</span></button>`;
 }
 
-function solRivalRow(rival) {
+function rivalMetric(label, value, tone, title) {
+  return `<div class="rival-metric ${tone || ""}"${title ? ` title="${esc(title)}"` : ""}><span>${esc(label)}</span><b>${value}</b></div>`;
+}
+
+function solRivalCard(rival) {
   const stats = solRivalStats(rival);
   const tokenTitle = `${stats.tokens} tokens · ${stats.live} live · ${stats.thin} thin · ${stats.rugged} rugged · ${stats.unlisted} no pool`;
-  return `<tr>
-    <td>
+  return `<article class="rival-card">
+    <div class="rival-card-top">
       <div class="rival-id">
         <button class="sol-rival-open" type="button" data-act="sol-rival-tokens" data-id="${rival.id}" title="${esc(rival.notes || "Open this rival's tokens")}">
           <i class="swatch" style="background:${esc(rival.color)}"></i>
@@ -1136,25 +1222,27 @@ function solRivalRow(rival) {
         <button class="dev-count" type="button" data-act="sol-devs" data-id="${rival.id}" title="Dev wallets funded for this rival">${Number((rival.devs || []).length).toLocaleString()} devs</button>
         ${copyIcon(rival.address)}
       </div>
-    </td>
-    <td>${solWatchCell(rival)}</td>
-    <td class="num penalty">${solCount(rival, "penalty", rival.penalties, "This rival's tokens with a Dexscreener order rejected, on hold, or still unpublished")}</td>
-    <td class="num live">${solCount(rival, "live", stats.live, "Live tokens, market cap $20K or more")}</td>
-    <td class="num thin">${solCount(rival, "thin", stats.thin, "Thin tokens, market cap $3K up to $20K")}</td>
-    <td class="num rug">${solCount(rival, "rugged", stats.rugged, "Rugged tokens, market cap under $3K")}</td>
-    <td class="num">${solCount(rival, "unlisted", stats.unlisted, "Tokens with no market cap yet")}</td>
-    <td class="num">${solCount(rival, "all", stats.tokens, tokenTitle)}</td>
-    <td class="num">${solDayCell(stats)}</td>
-    <td>${solLatestCell(rival, stats.latest)}</td>
-    <td>
       <div class="mini-actions">
         <button class="switch ${Number(rival.enabled) === 0 ? "" : "on"}" type="button" data-act="toggle-sol" data-id="${rival.id}" aria-pressed="${Number(rival.enabled) === 0 ? "false" : "true"}" aria-label="${Number(rival.enabled) === 0 ? "Enable rival" : "Disable rival"}" title="${Number(rival.enabled) === 0 ? "Off" : "On"}"><span></span></button>
         <a class="btn" href="https://gmgn.ai/sol/address/${esc(rival.address)}" target="_blank" rel="noreferrer">GMGN</a>
         ${iconAction({ kind: "edit", label: "Edit", act: "edit-sol", id: rival.id })}
         ${iconAction({ kind: "delete", label: "Delete", act: "remove-sol", id: rival.id })}
       </div>
-    </td>
-  </tr>`;
+    </div>
+    <div class="rival-metrics sol-metrics">
+      ${rivalMetric("Penalty", solCount(rival, "penalty", rival.penalties, "This rival's tokens with a Dexscreener order rejected, on hold, or still unpublished"), "penalty", "Dexscreener orders rejected or held")}
+      ${rivalMetric("Live", solCount(rival, "live", stats.live, "Live tokens, market cap $20K or more"), "live", "Market cap $20K or more")}
+      ${rivalMetric("Thin", solCount(rival, "thin", stats.thin, "Thin tokens, market cap $3K up to $20K"), "thin", "Market cap $3K up to $20K")}
+      ${rivalMetric("Rugged", solCount(rival, "rugged", stats.rugged, "Rugged tokens, market cap under $3K"), "rug", "Market cap under $3K")}
+      ${rivalMetric("No pool", solCount(rival, "unlisted", stats.unlisted, "Tokens with no market cap yet"), "", "No market cap yet")}
+      ${rivalMetric("Tokens", solCount(rival, "all", stats.tokens, tokenTitle), "", tokenTitle)}
+    </div>
+    <div class="rival-card-foot">
+      ${solWatchCell(rival)}
+      ${solDayCell(stats)}
+      ${solLatestCell(rival, stats.latest)}
+    </div>
+  </article>`;
 }
 
 function viewSolTokens() {
@@ -1175,20 +1263,21 @@ function viewSolTokens() {
       <label class="check"><input type="checkbox" data-act="paid-only" ${state.paidOnly ? "checked" : ""}/> Paid tokens</label>
       <span class="muted">${esc(tokenHint())}</span>
     </div>
+    <p class="status-legend">Live is a market cap of $20K or more. Thin is $3K up to $20K. Rugged is under $3K. Launch SOL and rug SOL show the pool result.</p>
     ${state.tokenStatus === "penalty" ? penaltyView("solana") : dataTable(
       [
-        { label: "Status", key: "status", type: "text", width: "6%" },
-        { label: "Token", key: "symbol", type: "text", width: "11%" },
-        { label: "Rival", key: "rival", type: "text", width: "7%" },
-        { label: `Launched (${zoneLabel()})`, key: "launched", type: "number", width: "11%" },
+        { label: "Status", key: "status", type: "text", width: "7%" },
+        { label: "Token", key: "symbol", type: "text", width: "13%" },
+        { label: "Rival", key: "rival", type: "text", width: "8%" },
+        { label: "Launch", key: "launched", type: "number", width: "7%" },
         { label: "Launch SOL", key: "launchSol", type: "number", align: "right", width: "9%" },
-        { label: "Rug SOL", key: "rugSol", type: "number", align: "right", width: "9%" },
-        { label: "PnL", key: "pnlSol", type: "number", align: "right", width: "9%" },
-        { label: "Liquidity", key: "liquidity", type: "number", align: "right", width: "8%" },
+        { label: "Rug SOL", key: "rugSol", type: "number", align: "right", width: "8%" },
+        { label: "PnL", key: "pnlSol", type: "number", align: "right", width: "8%" },
+        { label: "Liq.", key: "liquidity", type: "number", align: "right", width: "7%" },
         { label: "MCap", key: "mcap", type: "number", align: "right", width: "8%" },
         { label: "24h", key: "change", type: "number", align: "right", width: "6%" },
-        { label: "Paid", key: "paid", type: "number", width: "6%" },
-        { label: "Links", plain: true, width: "10%" },
+        { label: "Paid", key: "paid", type: "number", width: "8%" },
+        { label: "Links", plain: true, width: "11%" },
       ],
       displaySolRows(),
       solTokenRow,
@@ -1249,22 +1338,36 @@ function displaySolRows() {
   return sortTokenRows(rows);
 }
 
+function solPnlShort(token) {
+  if (!token.launchLamports || !token.rugLamports) return "—";
+  try {
+    const delta = BigInt(token.rugLamports) - BigInt(token.launchLamports);
+    const shown = formatSolShort(delta < 0n ? -delta : delta);
+    if (!shown) return "—";
+    if (delta > 0n) return `+${shown}`;
+    if (delta < 0n) return `-${shown}`;
+    return "0";
+  } catch {
+    return "—";
+  }
+}
+
 function solTokenRow(token) {
   const dex = `https://dexscreener.com/solana/${encodeURIComponent(token.address)}`;
   const gmgn = `https://gmgn.ai/sol/token/${encodeURIComponent(token.address)}`;
   return `<tr class="clickable" data-act="drawer-sol" data-address="${esc(token.address)}">
     <td><span class="pill ${esc(token.status)}">${esc(token.status === "unlisted" ? "no pool" : token.status)}</span></td>
-    <td class="token-cell"><span class="token-name"><b>${esc(token.symbol || "—")}</b> <span class="muted">${esc(token.name)}</span></span></td>
+    <td class="token-cell"><span class="token-name" title="${esc(token.name || token.symbol)}"><b>${esc(token.symbol || "—")}</b></span></td>
     <td>${esc(token.rival)}</td>
-    <td>${esc(formatKst(token.launched, true))}</td>
-    <td class="num" title="${esc(formatSol(token.launchLamports) ? `${formatSol(token.launchLamports)} SOL` : "")}">${esc(formatSol(token.launchLamports) || "—")}</td>
-    <td class="num" title="${esc(formatSol(token.rugLamports) ? `${formatSol(token.rugLamports)} SOL` : "")}">${esc(formatSol(token.rugLamports) || "—")}</td>
-    <td class="num ${token.pnlSol > 0 ? "up" : token.pnlSol < 0 ? "down" : ""}" title="${esc(formatSolPnl(token.launchLamports, token.rugLamports) ? `${formatSolPnl(token.launchLamports, token.rugLamports)} SOL` : "Rug balance minus launch balance")}">${esc(formatSolPnl(token.launchLamports, token.rugLamports) || "—")}</td>
+    <td title="${esc(formatKst(token.launched, true))}">${esc(formatTableTime(token.launched))}</td>
+    <td class="num" title="${esc(formatSol(token.launchLamports) ? `${formatSol(token.launchLamports)} SOL` : "")}">${esc(formatSolShort(token.launchLamports) || "—")}</td>
+    <td class="num" title="${esc(formatSol(token.rugLamports) ? `${formatSol(token.rugLamports)} SOL` : "")}">${esc(formatSolShort(token.rugLamports) || "—")}</td>
+    <td class="num ${token.pnlSol > 0 ? "up" : token.pnlSol < 0 ? "down" : ""}" title="${esc(formatSolPnl(token.launchLamports, token.rugLamports) ? `${formatSolPnl(token.launchLamports, token.rugLamports)} SOL` : "Rug balance minus launch balance")}">${esc(solPnlShort(token))}</td>
     <td class="num">${esc(formatUsd(token.liquidity))}</td>
     <td class="num">${esc(formatCap(token.mcap) || "—")}</td>
     <td class="num">${changeCell(token.change)}</td>
     <td class="paid-cell">${paidCell(token.payments, true)}</td>
-    <td><div class="row-links"><a class="link-pill" href="${dex}" target="_blank" rel="noreferrer">Dex</a><a class="link-pill" href="${gmgn}" target="_blank" rel="noreferrer">GMGN</a></div></td>
+    <td class="links"><div class="row-links"><a class="link-pill" href="${dex}" target="_blank" rel="noreferrer">Dex</a><a class="link-pill" href="${gmgn}" target="_blank" rel="noreferrer">GMGN</a></div></td>
   </tr>`;
 }
 
@@ -1288,21 +1391,23 @@ function viewTokens() {
       <label class="check table-check"><input type="checkbox" data-act="main-v4" ${state.mainV4 ? "checked" : ""}/> Show main pair in V4</label>
       <span class="muted">${esc(tokenHint())}</span>
     </div>
+    <p class="status-legend">Live is a market cap of $20K or more. Thin is $3K up to $20K. Rugged is under $3K. No pool means liquidity is not added yet.</p>
     ${state.tokenStatus === "penalty" ? penaltyView("ethereum") : dataTable(
       [
         { label: "Status", key: "status", type: "text", width: "7%" },
-        { label: "Token", key: "symbol", type: "text", width: "6%" },
-        { label: "Rival", key: "rival", type: "text", width: "5%" },
-        { label: `Launched (${zoneLabel()})`, key: "launched", type: "number", width: "12%" },
-        { label: `Added (${zoneLabel()})`, key: "added", type: "number", width: "12%" },
-        { label: "Liquidity", key: "liquidity", type: "number", align: "right", width: "7%" },
-        { label: "MCap", key: "mcap", type: "number", align: "right", width: "9%" },
-        { label: "ATH", key: "ath", type: "number", align: "right", width: "6%" },
-        { label: "Profit", key: "profit", type: "number", align: "right", width: "14%" },
-        { label: "24h", key: "change", type: "number", align: "right", width: "6%" },
-        { label: "Total tx", key: "txTotal", type: "number", align: "right", width: "6%" },
-        { label: "24h tx", key: "tx24h", type: "number", align: "right", width: "5%" },
+        { label: "Token", key: "symbol", type: "text", width: "11%" },
+        { label: "Rival", key: "rival", type: "text", width: "6%" },
+        { label: "Launch", key: "launched", type: "number", width: "7%" },
+        { label: "Added", key: "added", type: "number", width: "7%" },
+        { label: "Liq.", key: "liquidity", type: "number", align: "right", width: "6%" },
+        { label: "MCap", key: "mcap", type: "number", align: "right", width: "7%" },
+        { label: "ATH", key: "ath", type: "number", align: "right", width: "7%" },
+        { label: "Profit", key: "profit", type: "number", align: "right", width: "10%" },
+        { label: "24h", key: "change", type: "number", align: "right", width: "7%" },
+        { label: "Tx", key: "txTotal", type: "number", align: "right", width: "4%" },
+        { label: "Tx24", key: "tx24h", type: "number", align: "right", width: "5%" },
         { label: "Paid", key: "paid", type: "number", width: "5%" },
+        { label: "Links", plain: true, width: "11%" },
       ],
       displayTokenRows(),
       tokenRow,
@@ -1451,19 +1556,26 @@ function profitCell(token) {
   const whole = abs / 10n ** 18n;
   const fullFrac = (abs % 10n ** 18n).toString().padStart(18, "0").replace(/0+$/, "");
   const exact = `${negative ? "-" : ""}${whole}${fullFrac ? `.${fullFrac}` : ""} ETH`;
-  const shown = `${negative ? "-" : ""}${formatEth(abs.toString())} ETH (${countWord(token.profitBuys, "buy", "buys")} + ${countWord(token.profitSells, "sell", "sells")})`;
+  const shown = `${negative ? "-" : ""}${formatEth(abs.toString())} ETH`;
+  const title = `${exact} · ${countWord(token.profitBuys, "buy", "buys")} + ${countWord(token.profitSells, "sell", "sells")}`;
   const tone = value > 0n ? "up" : value < 0n ? "down" : "";
-  return `<span class="chg ${tone}" title="${esc(exact)}">${esc(shown)}</span>`;
+  return `<span class="chg ${tone}" title="${esc(title)}">${esc(shown)}</span>`;
+}
+
+function tokenLinks(token) {
+  const dex = dextoolsHref(token);
+  const scan = /^0x[a-f0-9]{40}$/.test(String(token.address || "")) ? `https://etherscan.io/token/${token.address}` : "";
+  return `<td class="links"><div class="row-links">${dex ? `<a class="link-pill" href="${esc(dex)}" target="_blank" rel="noreferrer" title="Dextools">Dex</a>` : ""}${scan ? `<a class="link-pill" href="${esc(scan)}" target="_blank" rel="noreferrer" title="Etherscan">Scan</a>` : ""}</div></td>`;
 }
 
 function tokenRow(token) {
   const exchange = token.label ? `<span class="exch">${esc([token.label, token.quote].filter(Boolean).join(" "))}</span>` : "";
   return `<tr class="clickable" data-act="drawer-token" data-address="${esc(token.address)}">
     <td><span class="pill ${esc(token.status)}">${esc(token.status)}</span></td>
-    <td class="token-cell"><span class="token-line">${tokenThumb(token)}<span class="token-name"><b>${esc(token.symbol)}</b> <span class="muted">(${esc(token.name)})</span>${exchange}</span></span></td>
+    <td class="token-cell"><span class="token-line">${tokenThumb(token)}<span class="token-name" title="${esc(token.name || token.symbol)}"><b>${esc(token.symbol)}</b>${exchange}</span></span></td>
     <td>${esc(token.rival)}</td>
-    <td>${esc(formatKst(token.launched, true))}</td>
-    <td>${esc(formatKst(token.added, true))}</td>
+    <td title="${esc(formatKst(token.launched, true))}">${esc(formatTableTime(token.launched))}</td>
+    <td title="${esc(formatKst(token.added, true))}">${esc(formatTableTime(token.added))}</td>
     <td class="num">${esc(formatUsd(token.liquidity))}</td>
     <td class="num">${esc(formatCap(token.mcap) || "—")}</td>
     <td class="num" title="${esc(exactUsd(token.ath))}">${esc(formatUsd(token.ath))}</td>
@@ -1472,6 +1584,7 @@ function tokenRow(token) {
     <td class="num">${esc(formatCount(token.txTotal))}</td>
     <td class="num" title="${esc(swapCountTitle(token))}">${esc(formatCount(token.tx24h))}</td>
     <td class="paid-cell">${paidCell(token.payments, true)}</td>
+    ${tokenLinks(token)}
   </tr>`;
 }
 
@@ -1661,8 +1774,7 @@ function dataTable(columns, rows, render, emptyTitle, emptyBody, total = null) {
 }
 
 function headerCell(column) {
-  if (column.plain) return `<th>${esc(column.label || "")}</th>`;
-  if (!column.key) return "<th></th>";
+  if (column.plain || !column.key) return `<th>${esc(column.label || "")}</th>`;
   const sort = state.sort[state.route];
   const active = sort && sort.key === column.key;
   const mark = active ? (sort.dir === "asc" ? "↑" : "↓") : "";
@@ -1932,17 +2044,18 @@ function viewBuyers() {
       <button class="btn" data-act="time-chart">Time Chart</button>
       <input class="search" data-act="query" placeholder="Search token, buyer, transaction" value="${esc(state.query)}" />
     </div>
+    <p class="status-legend">Each row is a buy or sell by a watched buyer on a rival token. Open Dextools from the last column.</p>
     <div class="section-label section-gap">Trades</div>
     ${dataTable(
       [
-        { label: `Time (${zoneLabel()})`, key: "time", type: "number", width: "14%" },
+        { label: `Time (${zoneLabel()})`, key: "time", type: "number", width: "13%" },
         { label: "Type", key: "type", type: "text", width: "7%" },
-        { label: "MCap", key: "mcap", type: "number", align: "right", width: "9%" },
-        { label: "Amount", key: "amount", type: "number", align: "right", width: "15%" },
-        { label: "Token", key: "token", type: "text", width: "18%" },
-        { label: "Buyer", key: "buyer", type: "text", width: "14%" },
-        { label: "Transaction", key: "tx", type: "text", width: "12%" },
-        { label: "Dextools", plain: true, width: "11%" },
+        { label: "MCap", key: "mcap", type: "number", align: "right", width: "10%" },
+        { label: "Amount", key: "amount", type: "number", align: "right", width: "18%" },
+        { label: "Token", key: "token", type: "text", width: "16%" },
+        { label: "Buyer", key: "buyer", type: "text", width: "12%" },
+        { label: "Tx", plain: true, width: "12%" },
+        { label: "Dextools", plain: true, width: "12%" },
       ],
       listedBuyerRows(),
       buyerTradeRow,
@@ -2079,6 +2192,7 @@ function viewTrends() {
       </label>
       <input class="search" data-act="query" placeholder="Search name or ticker" value="${esc(state.query)}" />
     </div>
+    <p class="status-legend">A higher count means the same name or ticker launched more often in this window.</p>
     <p class="muted trend-status">${esc(status)}</p>
     ${dataTable(
       [
@@ -2144,34 +2258,9 @@ function viewRivals() {
       <div class="chips">${chainChips("rivalChain")}</div>
       ${iconAction({ kind: "add", label: "Add rival", act: "add" })}
     </div>
-    <div class="table-panel rival-board">
-      <div class="table-scroll">
-        <table>
-          <colgroup>
-            <col style="width:15%" /><col style="width:7%" /><col style="width:7%" /><col style="width:6%" />
-            <col style="width:6%" /><col style="width:7%" /><col style="width:7%" /><col style="width:7%" />
-            <col style="width:8%" /><col style="width:14%" /><col style="width:16%" />
-          </colgroup>
-          <thead>
-            <tr>
-              <th>Rival</th>
-              <th class="num">Waiting</th>
-              <th class="num">Queued</th>
-              <th class="num">Live</th>
-              <th class="num">Thin</th>
-              <th class="num">Rugged</th>
-              <th class="num" title="Dexscreener orders rejected, on hold, or still unpublished">Penalty</th>
-              <th class="num">Tokens</th>
-              <th class="num">24h</th>
-              <th>Scan</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            ${rivals.length ? rivals.map(rivalRow).join("") : `<tr><td colspan="11"><div class="empty"><h3>No Ethereum rivals yet</h3><p>Add a wallet to follow its funded deployers and launches.</p></div></td></tr>`}
-          </tbody>
-        </table>
-      </div>
+    <p class="status-legend">Each card is one rival. Live $20K+ · Thin $3K–$20K · Rugged under $3K. Waiting is funded wallets with no token. Scan shows history progress.</p>
+    <div class="rival-cards rival-board">
+      ${rivals.length ? rivals.map(rivalCard).join("") : `<div class="empty"><h3>No Ethereum rivals yet</h3><p>Add a wallet to follow its funded deployers and launches.</p></div>`}
     </div>`;
 }
 
@@ -2196,12 +2285,12 @@ function spanPhrase(seconds) {
   return mins ? `${hours}h ${mins}m` : `${hours}h`;
 }
 
-function rivalRow(rival) {
+function rivalCard(rival) {
   const percent = scanPercentOf(rival);
   const scanTitle = [rival.scan_eta, rival.scan_detail, scanNote(rival)].filter(Boolean).join(" · ");
   const tokenTitle = `${Number(rival.tokens) || 0} tokens · ${Number(rival.live) || 0} live · ${Number(rival.thin) || 0} thin · ${Number(rival.rugged) || 0} rugged · ${Number(rival.unlisted) || 0} no pool`;
-  return `<tr>
-    <td>
+  return `<article class="rival-card">
+    <div class="rival-card-top">
       <div class="rival-id" title="${esc(rival.notes || rival.address)}">
         <i class="swatch" style="background:${esc(rival.color)}"></i>
         <div>
@@ -2209,16 +2298,24 @@ function rivalRow(rival) {
           <div class="addr">${esc(shortAddr(rival.address))} ${copyIcon(rival.address)}</div>
         </div>
       </div>
-    </td>
-    <td class="num wait">${esc(Number(rival.waiting || 0).toLocaleString())}</td>
-    <td class="num queue">${esc(Number(rival.queued || 0).toLocaleString())}</td>
-    <td class="num live">${esc(Number(rival.live || 0).toLocaleString())}</td>
-    <td class="num thin">${esc(Number(rival.thin || 0).toLocaleString())}</td>
-    <td class="num rug">${esc(Number(rival.rugged || 0).toLocaleString())}</td>
-    <td class="num penalty"><button class="board-num" type="button" data-act="rival-penalties" data-id="${rival.id}" title="Dexscreener orders rejected, on hold, or still unpublished">${esc(Number(rival.penalties || 0).toLocaleString())}</button></td>
-    <td class="num" title="${esc(tokenTitle)}">${esc(Number(rival.tokens || 0).toLocaleString())}</td>
-    <td class="num">${dayCell(rival.day)}</td>
-    <td>
+      <div class="mini-actions">
+        <button class="switch ${Number(rival.enabled) === 0 ? "" : "on"}" type="button" data-act="toggle-rival" data-id="${rival.id}" aria-pressed="${Number(rival.enabled) === 0 ? "false" : "true"}" aria-label="${Number(rival.enabled) === 0 ? "Enable rival" : "Disable rival"}" title="${Number(rival.enabled) === 0 ? "Off" : "On"}"><span></span></button>
+        <button class="btn" data-act="scan" data-id="${rival.id}" ${scanning() ? "disabled" : ""}>Scan</button>
+        ${iconAction({ kind: "edit", label: "Edit", act: "edit", id: rival.id })}
+        ${iconAction({ kind: "delete", label: "Delete", act: "remove", id: rival.id })}
+      </div>
+    </div>
+    <div class="rival-metrics">
+      ${rivalMetric("Waiting", esc(Number(rival.waiting || 0).toLocaleString()), "wait", "Funded wallets with no token yet")}
+      ${rivalMetric("Queue", esc(Number(rival.queued || 0).toLocaleString()), "queue", "Wallets still being checked")}
+      ${rivalMetric("Live", esc(Number(rival.live || 0).toLocaleString()), "live", "Market cap $20K or more")}
+      ${rivalMetric("Thin", esc(Number(rival.thin || 0).toLocaleString()), "thin", "Market cap $3K up to $20K")}
+      ${rivalMetric("Rugged", esc(Number(rival.rugged || 0).toLocaleString()), "rug", "Market cap under $3K")}
+      ${rivalMetric("Penalty", `<button class="board-num" type="button" data-act="rival-penalties" data-id="${rival.id}" title="Dexscreener orders rejected, on hold, or still unpublished">${esc(Number(rival.penalties || 0).toLocaleString())}</button>`, "penalty", "Dexscreener orders rejected, on hold, or still unpublished")}
+      ${rivalMetric("Tokens", esc(Number(rival.tokens || 0).toLocaleString()), "", tokenTitle)}
+    </div>
+    <div class="rival-card-foot">
+      ${dayCell(rival.day)}
       <div class="scan-cell" data-rival-card="${rival.id}" title="${esc(scanTitle)}">
         <div class="scan-row">
           <div class="scan-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}" aria-label="${esc(rival.label)} scan progress">
@@ -2229,16 +2326,8 @@ function rivalRow(rival) {
         <div class="scan-meta"><span class="scan-eta">${esc(rival.scan_eta || "")}</span><span class="scan-detail">${esc(rival.scan_detail || "")}</span></div>
         <div class="scan-note">${esc(scanNote(rival))}</div>
       </div>
-    </td>
-    <td>
-      <div class="mini-actions">
-        <button class="switch ${Number(rival.enabled) === 0 ? "" : "on"}" type="button" data-act="toggle-rival" data-id="${rival.id}" aria-pressed="${Number(rival.enabled) === 0 ? "false" : "true"}" aria-label="${Number(rival.enabled) === 0 ? "Enable rival" : "Disable rival"}" title="${Number(rival.enabled) === 0 ? "Off" : "On"}"><span></span></button>
-        <button class="btn" data-act="scan" data-id="${rival.id}" ${scanning() ? "disabled" : ""}>Scan</button>
-        ${iconAction({ kind: "edit", label: "Edit", act: "edit", id: rival.id })}
-        ${iconAction({ kind: "delete", label: "Delete", act: "remove", id: rival.id })}
-      </div>
-    </td>
-  </tr>`;
+    </div>
+  </article>`;
 }
 
 function scanPercentOf(rival) {
