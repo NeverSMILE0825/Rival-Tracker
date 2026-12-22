@@ -48,6 +48,7 @@ import { incomeLines } from "./income.js";
 import { startReportWatch } from "./report.js";
 import { sendBuyerTest, sendTelegram, startActivityInbox, startBannerWatch, startBuyerInbox, startIncomeInbox, startReportInbox, startSolanaInbox, startTelegramInbox, startTrendInbox } from "./telegram.js";
 import { realBuyerProgress, realBuyerTrades } from "./realbuyers.js";
+import { detectNow, startDetectClock } from "./clock.js";
 import { ethToWei, normalizeAddress, nowSec, parseApiKeys, zonedUnix } from "./util.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -343,7 +344,7 @@ app.post("/api/fast", (req, res) => {
   const on = Boolean(req.body?.on);
   const current = getSettings();
   const next = { fastMode: on ? "1" : "0" };
-  if (on && current.fastMode !== "1") next.fastSince = String(nowSec());
+  if (on && current.fastMode !== "1") next.fastSince = String(detectNow());
   saveSettings(next);
   res.json({ fastMode: on });
 });
@@ -497,7 +498,7 @@ app.put("/api/settings", (req, res) => {
   if (body.autoScan != null) next.autoScan = body.autoScan ? "1" : "0";
   if (body.fastMode != null) {
     next.fastMode = body.fastMode ? "1" : "0";
-    if (next.fastMode === "1" && getSettings().fastMode !== "1") next.fastSince = String(nowSec());
+    if (next.fastMode === "1" && getSettings().fastMode !== "1") next.fastSince = String(detectNow());
   }
   if (body.requireFirstFunder != null) next.requireFirstFunder = body.requireFirstFunder ? "1" : "0";
   if (body.telegramChatId != null) {
@@ -600,7 +601,7 @@ app.put("/api/settings", (req, res) => {
     if (!token || !chat) {
       return res.status(400).json({ error: "Add a bot token and a chat id before turning alerts on." });
     }
-    if (current.telegramAlerts !== "1") next.telegramSince = String(nowSec());
+    if (current.telegramAlerts !== "1") next.telegramSince = String(detectNow());
   }
   if (body.buyerChatId != null) {
     const chat = String(body.buyerChatId).trim();
@@ -631,7 +632,7 @@ app.put("/api/settings", (req, res) => {
       return res.status(400).json({ error: "That does not look like a SOL Rival Tracker token from @BotFather." });
     }
     next.solBotToken = token;
-    if (!getSettings().solSince) next.solSince = String(nowSec());
+    if (!getSettings().solSince) next.solSince = String(detectNow());
   }
   if (body.buyerAlerts != null) next.buyerAlerts = body.buyerAlerts ? "1" : "0";
   if (body.trendAlerts != null) next.trendAlerts = body.trendAlerts ? "1" : "0";
@@ -828,6 +829,7 @@ function startCountWatch() {
 const port = Number(process.env.PORT) || 4177;
 app.listen(port, "127.0.0.1", () => {
   console.log(`Rival Tracker running at http://127.0.0.1:${port}`);
+  startDetectClock().catch((error) => console.error("detect clock", error.message)).finally(() => {
   startReportWatch();
   startPaidWatch();
   startPenaltyWatch();
@@ -863,6 +865,7 @@ app.listen(port, "127.0.0.1", () => {
     } catch (error) {
       console.error("live start", error.message);
     }
+  });
   });
 });
 

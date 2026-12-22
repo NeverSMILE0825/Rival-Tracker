@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { listPendingGmgnAlerts, listTokensForAth, listTokensForGmgn, markGmgnAlerted, releaseGmgnAlert, saveTokenAth, saveTokenGmgn } from "./db.js";
 import { notifyGmgn } from "./telegram.js";
+import { detectNow } from "./clock.js";
 import { nowSec, sleep } from "./util.js";
 
 const port = 9334;
@@ -352,6 +353,145 @@ export async function fetchNewEthPairs() {
   return enqueue(() => readNewEthPairs(), 2);
 }
 
+export async function fetchLaunchAndCaps(ethAddresses, solAddresses) {
+  const eth = [...new Set((ethAddresses || []).map((address) => String(address || "").toLowerCase()))].filter((address) => /^0x[a-f0-9]{40}$/.test(address)).slice(0, 60);
+  const sol = [...new Set((solAddresses || []).map((address) => String(address || "").trim()))].filter((address) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)).slice(0, 60);
+  return enqueue(() => readLaunchAndCaps(eth, sol), 2);
+}
+
+async function readLaunchAndCaps(ethAddresses, solAddresses) {
+  const ws = await ensureSocket();
+  const message = await send(ws, "Runtime.evaluate", {
+    expression: `(async () => {
+      const chunks = (list, size) => {
+        const out = [];
+        for (let index = 0; index < list.length; index += size) out.push(list.slice(index, index + size));
+        return out;
+      };
+      const readCaps = async (chain, addresses) => {
+        if (!addresses.length) return [];
+        const response = await fetch("/api/v1/mutil_window_token_info", {
+          method: "POST",
+          credentials: "include",
+          headers: { accept: "application/json", "content-type": "application/json" },
+          body: JSON.stringify({ chain, addresses }),
+          signal: AbortSignal.timeout(8000)
+        });
+        const text = await response.text();
+        if (!response.ok) return [];
+        const json = JSON.parse(text);
+        if (json && json.code && json.code !== 0) return [];
+        const rows = Array.isArray(json.data) ? json.data : [];
+        return rows.map((row) => {
+          const price = Number(row.price?.price ?? row.price) || 0;
+          const supply = Number(row.circulating_supply) || Number(row.total_supply) || 0;
+          return {
+            address: String(row.address || ""),
+            marketCap: Number(row.market_cap || row.marketCap) || (price > 0 && supply > 0 ? price * supply : 0)
+          };
+        });
+      };
+      const pairResponse = await fetch("/defi/quotation/v1/pairs/eth/new_pairs/1h?limit=100&orderby=open_timestamp&direction=desc", {
+        credentials: "include",
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(8000)
+      });
+      const pairText = await pairResponse.text();
+      if (!pairResponse.ok) return { status: pairResponse.status, head: pairText.slice(0, 160) };
+      const pairJson = JSON.parse(pairText);
+      const rawPairs = Array.isArray(pairJson?.data?.pairs) ? pairJson.data.pairs : [];
+      const capGroups = await Promise.all([
+        ...chunks(${JSON.stringify(ethAddresses)}, 10).map((group) => readCaps("eth", group)),
+        ...chunks(${JSON.stringify(solAddresses)}, 10).map((group) => readCaps("sol", group))
+      ]);
+      return {
+        status: 200,
+        pairs: rawPairs.map((pair) => {
+          const info = pair.base_token_info || {};
+          return {
+            pair: String(pair.address || "").toLowerCase(),
+            token: String(pair.base_address || info.address || "").toLowerCase(),
+            quote: String(pair.quote_address || "").toLowerCase(),
+            exchange: String(pair.exchange || ""),
+            launchpad: String(pair.launchpad_platform || ""),
+            openAt: Number(pair.open_timestamp) || 0,
+            createdAt: Number(info.creation_timestamp) || Number(pair.open_timestamp) || 0,
+            name: String(info.name || ""),
+            symbol: String(info.symbol || ""),
+            creator: String(info.creator || "").toLowerCase(),
+            fundFrom: String(info.fund_from_address || "").toLowerCase(),
+            price: Number(info.price) || null,
+            liquidity: Number(info.liquidity) || null,
+            marketCap: Number(info.market_cap) || null,
+            volume: Number(info.volume) || null,
+            change: Number(info.price_change_percent24h) || null,
+            swaps: Number(info.swaps) || null,
+            logo: String(info.logo || "")
+          };
+        }),
+        caps: capGroups.flat(),
+        sample: capGroups.flat()[0] || null
+      };
+    })()`,
+    awaitPromise: true,
+    returnByValue: true,
+  }, 16000);
+  const thrown = message.result?.exceptionDetails?.exception?.description || message.result?.exceptionDetails?.text;
+  if (thrown) throw new Error(String(thrown).split("\n")[0]);
+  const value = message.result?.result?.value;
+  if (!value || value.status !== 200) throw new Error(value?.head || "GMGN launch watch did not respond");
+  return {
+    pairs: (value.pairs || []).filter((row) => /^0x[a-f0-9]{40}$/.test(row.token)),
+    caps: Array.isArray(value.caps) ? value.caps : [],
+  };
+}
+
+export async function fetchTokenCaps(addresses) {
+  const list = [...new Set((addresses || []).map((address) => String(address || "").toLowerCase()))].filter((address) => /^0x[a-f0-9]{40}$/.test(address));
+  if (!list.length) return [];
+  return enqueue(() => readTokenCaps(list), 1);
+}
+
+async function readTokenCaps(addresses) {
+  const ws = await ensureSocket();
+  const message = await send(ws, "Runtime.evaluate", {
+    expression: `(async () => {
+      const response = await fetch("/api/v1/mutil_window_token_info", {
+        method: "POST",
+        credentials: "include",
+        headers: { accept: "application/json", "content-type": "application/json" },
+        body: JSON.stringify({ chain: "eth", addresses: ${JSON.stringify(addresses)} }),
+        signal: AbortSignal.timeout(8000)
+      });
+      const text = await response.text();
+      if (!response.ok) return { status: response.status, head: text.slice(0, 140) };
+      const json = JSON.parse(text);
+      if (json && json.code && json.code !== 0) return { status: 400, head: text.slice(0, 140) };
+      const rows = Array.isArray(json.data) ? json.data : [];
+      return {
+        status: 200,
+        rows: rows.map((row) => {
+          const price = Number(row.price?.price ?? row.price) || 0;
+          const supply = Number(row.circulating_supply) || Number(row.total_supply) || 0;
+          return {
+            address: String(row.address || "").toLowerCase(),
+            marketCap: Number(row.market_cap || row.marketCap) || (price > 0 && supply > 0 ? price * supply : 0),
+            liquidity: Number(row.liquidity) || 0,
+            price
+          };
+        })
+      };
+    })()`,
+    awaitPromise: true,
+    returnByValue: true,
+  }, 12000);
+  const thrown = message.result?.exceptionDetails?.exception?.description || message.result?.exceptionDetails?.text;
+  if (thrown) throw new Error(String(thrown).split("\n")[0]);
+  const value = message.result?.result?.value;
+  if (!value || value.status !== 200) throw new Error(value?.head || "GMGN market caps did not respond");
+  return value.rows.filter((row) => /^0x[a-f0-9]{40}$/.test(row.address));
+}
+
 export function evaluateGmgn(expression, timeout = 12000) {
   return enqueue(() => runEvaluate(expression, timeout), 1);
 }
@@ -372,15 +512,28 @@ async function readNewEthPairs() {
   const ws = await ensureSocket();
   const message = await send(ws, "Runtime.evaluate", {
     expression: `(async () => {
-      const response = await fetch("/defi/quotation/v1/pairs/eth/new_pairs/1h?limit=100&orderby=open_timestamp&direction=desc", {
-        credentials: "include",
-        headers: { accept: "application/json" },
-        signal: AbortSignal.timeout(8000)
-      });
-      const text = await response.text();
-      if (!response.ok) return { status: response.status, head: text.slice(0, 160) };
-      const json = JSON.parse(text);
-      const pairs = Array.isArray(json?.data?.pairs) ? json.data.pairs : [];
+      const readWindow = async (windowName) => {
+        const response = await fetch("/defi/quotation/v1/pairs/eth/new_pairs/" + windowName + "?limit=100&orderby=open_timestamp&direction=desc", {
+          credentials: "include",
+          headers: { accept: "application/json" },
+          signal: AbortSignal.timeout(8000)
+        });
+        const text = await response.text();
+        if (!response.ok) return { status: response.status, head: text.slice(0, 160), pairs: [] };
+        const json = JSON.parse(text);
+        return { status: 200, pairs: Array.isArray(json?.data?.pairs) ? json.data.pairs : [] };
+      };
+      const hour = await readWindow("1h");
+      if (hour.status !== 200) return { status: hour.status, head: hour.head };
+      const recent = hour.pairs.length >= 100 ? await readWindow("5m") : { status: 200, pairs: [] };
+      const seenPairs = new Set();
+      const pairs = [];
+      for (const pair of [...(recent.pairs || []), ...hour.pairs]) {
+        const key = String(pair.address || pair.base_address || "");
+        if (!key || seenPairs.has(key)) continue;
+        seenPairs.add(key);
+        pairs.push(pair);
+      }
       return {
         status: 200,
         pairs: pairs.map((pair) => {
@@ -608,7 +761,7 @@ async function readGmgn(addresses) {
 }
 
 async function deliverGmgnAlerts() {
-  const now = nowSec();
+  const now = detectNow();
   for (const row of listPendingGmgnAlerts()) {
     if (now - Number(row.detected_at) > 90) {
       markGmgnAlerted(row.id);
@@ -633,7 +786,7 @@ export function startGmgnWatch() {
     while (true) {
       let urgent = false;
       try {
-        const now = nowSec();
+        const now = detectNow();
         const picked = listTokensForGmgn(4).filter((row) => /^0x[a-f0-9]{40}$/.test(String(row.address || "")));
         urgent = picked.some((row) => {
           const created = Number(row.created_at) || 0;

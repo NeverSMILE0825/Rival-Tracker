@@ -1,7 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { detectNow, startDetectClock } from "./clock.js";
 import { kstDateString, normalizeAddress, nowSec, parseApiKeys } from "./util.js";
+
+startDetectClock();
 
 const dataDir = path.join(process.cwd(), "data");
 fs.mkdirSync(dataDir, { recursive: true });
@@ -9,7 +12,7 @@ fs.mkdirSync(dataDir, { recursive: true });
 const db = new DatabaseSync(path.join(dataDir, "tracker.db"));
 db.exec(`
   PRAGMA journal_mode = WAL;
-  PRAGMA busy_timeout = 15000;
+  PRAGMA busy_timeout = 4000;
 
   CREATE TABLE IF NOT EXISTS competitors (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2020,7 +2023,7 @@ export function saveTokenGmgn(address, fields) {
   const launchpad = fields.launchpad || "";
   const safety = fields.safety || "";
   const reason = fields.reason || "";
-  const now = nowSec();
+  const now = detectNow();
   db.prepare(
     `UPDATE tokens
      SET gmgn_stage = ?, gmgn_launchpad = ?, gmgn_progress = ?, gmgn_safety = ?, gmgn_reason = ?, gmgn_checked_at = ?
@@ -2089,6 +2092,42 @@ export function noteMarketCap(address, cap) {
     nowSec(),
     String(address || "").toLowerCase(),
   );
+}
+
+export function touchTokenMarket(address) {
+  db.prepare("UPDATE tokens SET market_at = ? WHERE address = ?").run(nowSec(), String(address || "").toLowerCase());
+}
+
+export function touchSolMarket(address) {
+  db.prepare("UPDATE sol_tokens SET market_at = ? WHERE address = ?").run(nowSec(), String(address || "").trim());
+}
+
+export function saveSolCap(address, cap) {
+  const key = String(address || "").trim();
+  const value = Number(cap);
+  if (!key || !Number.isFinite(value) || !(value > 0) || value > 1e12) return { becameThin: false, becameRugged: false };
+  const current = db.prepare("SELECT status, market_cap FROM sol_tokens WHERE address = ?").get(key);
+  if (!current) return { becameThin: false, becameRugged: false };
+  const status = capStatus(value) || current.status || "unlisted";
+  const previousCap = Number(current.market_cap);
+  const hadCap = Number.isFinite(previousCap) && previousCap > 0;
+  const becameThin = hadCap && previousCap >= SOL_LIVE_CAP && value < SOL_LIVE_CAP && value >= SOL_THIN_CAP;
+  const becameRugged = hadCap && previousCap >= SOL_THIN_CAP && value < SOL_THIN_CAP;
+  db.prepare("UPDATE sol_tokens SET market_cap = ?, status = ?, market_at = ? WHERE address = ?").run(value, status, nowSec(), key);
+  const at = detectNow();
+  if (becameThin) db.prepare("UPDATE sol_tokens SET thin_at = ?, thin_alerted = 0 WHERE address = ?").run(at, key);
+  if (becameRugged) db.prepare("UPDATE sol_tokens SET cap_rug_at = ?, cap_rug_alerted = 0 WHERE address = ?").run(at, key);
+  return { becameThin, becameRugged };
+}
+
+export function saveTokenCap(address, cap) {
+  const key = String(address || "").toLowerCase();
+  const value = Number(cap);
+  if (!key || !Number.isFinite(value) || value < 0 || value > 1e12) return "";
+  const status = capStatus(value);
+  if (!status) return "";
+  db.prepare("UPDATE tokens SET market_cap = ?, status = ?, market_at = ? WHERE address = ?").run(value, status, nowSec(), key);
+  return status;
 }
 
 export function saveTokenAth(address, ath) {
@@ -2433,7 +2472,7 @@ export function savePaid(event) {
   const paidAt = Number(event.paidAt) || 0;
   const amount = event.amount == null ? null : Number(event.amount);
   const silent = paidAt > 0 && paidAt < Number(event.baseline);
-  const stale = paidAt > 0 && nowSec() - paidAt > 180;
+  const stale = paidAt > 0 && detectNow() - paidAt > 180;
   const hold = silent || stale;
   const existing = db
     .prepare("SELECT paid_at, detail, amount, alerted FROM token_paid WHERE fingerprint = ?")
@@ -2454,7 +2493,7 @@ export function savePaid(event) {
         paidAt || null,
         event.detail,
         hold ? 1 : 0,
-        nowSec(),
+        detectNow(),
       );
     return Number(result.changes) > 0 && !hold;
   }
@@ -3013,7 +3052,7 @@ export function updateSolMarket(address, fields) {
     nowSec(),
     address,
   );
-  const at = nowSec();
+  const at = detectNow();
   if (becameThin) db.prepare("UPDATE sol_tokens SET thin_at = ?, thin_alerted = 0 WHERE address = ?").run(at, address);
   if (becameRugged) db.prepare("UPDATE sol_tokens SET cap_rug_at = ?, cap_rug_alerted = 0 WHERE address = ?").run(at, address);
   return { becameThin, becameRugged };
@@ -3107,7 +3146,7 @@ export function listSolBalanceTargets() {
   return db
     .prepare(
       `SELECT t.address, t.dev, t.created_at, t.launch_lamports, t.rug_lamports, t.rug_tx, t.rug_alerted, t.rug_at,
-              t.symbol, t.name, t.status, t.market_cap, t.liquidity_usd, t.price_change_24h, t.image_url,
+              t.symbol, t.name, t.status, t.market_cap, t.market_at, t.liquidity_usd, t.price_change_24h, t.image_url,
               t.website, t.twitter, t.pair_address, r.label AS rival
        FROM sol_tokens t
        JOIN sol_rivals r ON r.id = t.rival_id
@@ -3148,7 +3187,7 @@ export function noteDexPenalty(row) {
   const orderType = String(row.orderType || "");
   const status = String(row.status || "").toLowerCase();
   const paidAt = Number(row.paidAt) || 0;
-  const now = nowSec();
+  const now = detectNow();
   const penalty = DEX_PENALTY_STATUSES.has(status);
   const known = chain === "ethereum"
     ? db.prepare("SELECT symbol, name FROM tokens WHERE address = ?").get(address)
@@ -3362,7 +3401,7 @@ export function saveSolPaid(event) {
   const paidAt = Number(event.paidAt) || 0;
   const amount = event.amount == null ? null : Number(event.amount);
   const silent = paidAt > 0 && paidAt < Number(event.baseline);
-  const stale = paidAt > 0 && nowSec() - paidAt > 180;
+  const stale = paidAt > 0 && detectNow() - paidAt > 180;
   const hold = silent || stale;
   const address = String(event.tokenAddress || "").trim();
   const existing = db.prepare("SELECT paid_at, detail, amount, alerted FROM sol_paid WHERE fingerprint = ?").get(event.fingerprint);
@@ -3373,7 +3412,7 @@ export function saveSolPaid(event) {
            fingerprint, token_address, source, kind, amount, paid_at, detail, alerted, created_at
          ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(event.fingerprint, address, event.source, event.kind, amount, paidAt || null, event.detail, hold ? 1 : 0, nowSec());
+      .run(event.fingerprint, address, event.source, event.kind, amount, paidAt || null, event.detail, hold ? 1 : 0, detectNow());
     return Number(result.changes) > 0 && !hold;
   }
   return false;

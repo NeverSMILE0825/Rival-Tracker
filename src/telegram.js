@@ -35,6 +35,7 @@ import {
 } from "./db.js";
 import { lookupLaunchMarket, lookupTradeCap } from "./market.js";
 import { renderAlertCard } from "./card.js";
+import { detectNow } from "./clock.js";
 import { formatEth, formatKst, formatSwapAmount, nowSec, sleep } from "./util.js";
 
 const CLOCK_SKEW_SEC = 120;
@@ -50,11 +51,16 @@ export async function notifyLaunch(launch) {
     const pooledAt = Number(launch.pooledAt) || 0;
     if (!pooledAt) return "skip";
     const since = Number(settings.telegramSince) || 0;
-    const launchedAt = Number(launch.launchedAt) || pooledAt;
+    const stored = getToken(launch.address);
+    const launchedAt = Number(stored?.created_at) || Number(launch.launchedAt) || pooledAt;
     if (settings.fastMode === "1" && !launch.fast) return "skip";
     if (!since || pooledAt + CLOCK_SKEW_SEC < since) return "skip";
-    const detectedAt = Number(launch.detectedAt) || nowSec();
+    const detectedAt = Number(launch.detectedAt) || detectNow();
     if (detectedAt - pooledAt > 15 * 60) return "skip";
+    const storedAddedAt = Number(stored?.liquidity_added_at) || 0;
+    if (launchedAt && detectedAt - launchedAt > 15 * 60 && !(storedAddedAt && detectedAt - storedAddedAt <= 15 * 60)) return "skip";
+    const hasPool = Number(stored?.liquidity_added) === 1 || Boolean(stored?.pair_address) || Boolean(launch.market?.pairAddress) || Number(launch.market?.liquidityUsd) > 0;
+    if (!hasPool) return "skip";
     const found = launch.market || (await within(lookupLaunchMarket(launch.address).catch(() => null), 700));
     const market = await withLiveCap(launch.address, found);
     const links = tokenLinks(launch.address, launch.deployer, market);
@@ -131,7 +137,7 @@ export async function notifyPaid(payment) {
   const kind = paidKind(payment);
   const live = await withLiveCap(payment.token_address, looked || payment);
   const when = Number(payment.paid_at) || Number(payment.pair_created_at) || Number(payment.created_at) || 0;
-  const detectedAt = Number(payment.detected_at) || nowSec();
+  const detectedAt = Number(payment.detected_at) || detectNow();
   const addedAt = await addedAtFor(payment.token_address);
   const text = caption({
     emoji: kind.emoji,
@@ -231,7 +237,7 @@ export async function notifySolLaunch(token) {
   const since = Number(settings.solSince) || 0;
   const launchedAt = Number(token.created_at) || 0;
   if (!since || launchedAt + CLOCK_SKEW_SEC < since) return false;
-  const detectedAt = Number(token.detected_at) || nowSec();
+  const detectedAt = Number(token.detected_at) || detectNow();
   if (launchedAt && detectedAt - launchedAt > 15 * 60) return false;
   const links = solLinks(token.address);
   if (token.website) links.website = token.website;
@@ -271,7 +277,7 @@ export async function notifySolRug(token) {
   const since = Number(settings.solSince) || 0;
   const ruggedAt = Number(token.rug_at) || 0;
   if (!since || ruggedAt + CLOCK_SKEW_SEC < since) return false;
-  const detectedAt = Number(token.detected_at) || nowSec();
+  const detectedAt = Number(token.detected_at) || detectNow();
   if (!ruggedAt || detectedAt - ruggedAt > 15 * 60) return false;
   const links = solLinks(token.address);
   if (token.website) links.website = token.website;
@@ -312,7 +318,7 @@ export async function notifySolStatus(token, band) {
   const since = Number(settings.solSince) || 0;
   const at = Number(band === "thin" ? token.thin_at : token.cap_rug_at) || 0;
   if (!since || !at || at + CLOCK_SKEW_SEC < since) return false;
-  const detectedAt = Number(token.detected_at) || nowSec();
+  const detectedAt = Number(token.detected_at) || detectNow();
   if (detectedAt - at > 15 * 60) return false;
   const links = solLinks(token.address);
   if (token.website) links.website = token.website;
@@ -358,7 +364,7 @@ export async function notifySolPaid(payment) {
   if (payment.website) links.website = payment.website;
   if (payment.twitter) links.twitter = payment.twitter;
   const kind = paidKind(payment);
-  const detectedAt = nowSec();
+  const detectedAt = detectNow();
   const text = caption({
     emoji: kind.emoji,
     title: kind.title,
@@ -393,7 +399,7 @@ export async function notifyGmgn(activity) {
   if (!String(settings.activityBotToken || "").trim()) return false;
   const address = String(activity.token_address || "").toLowerCase();
   const launched = Number(activity.created_at) || Number(activity.pair_created_at) || 0;
-  const detectedAt = Number(activity.detected_at) || nowSec();
+  const detectedAt = Number(activity.detected_at) || detectNow();
   const anchor = Number(activity.anchor_at) || 0;
   const eventAt = anchor && detectedAt - anchor <= 90 ? anchor : detectedAt;
   const addedAt = await addedAtFor(address);
@@ -1384,7 +1390,7 @@ function linkLine(links) {
 function ageLabel(unix) {
   const at = Number(unix);
   if (!at) return "";
-  const seconds = Math.max(0, Math.floor(Date.now() / 1000) - at);
+  const seconds = Math.max(0, Math.floor(detectNow()) - at);
   const minutes = Math.floor(seconds / 60);
   const hours = Math.floor(minutes / 60);
   const days = Math.floor(hours / 24);

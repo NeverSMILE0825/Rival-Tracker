@@ -1,7 +1,9 @@
-import { capStatus, getSettings, getToken, listTokenAddresses, noteLiquidityAdded, noteMarketCap, replaceTokenPairs, setTokenBanner, updateTokenMarket } from "./db.js";
+import { capStatus, getSettings, getToken, listTokenAddresses, noteLiquidityAdded, noteMarketCap, replaceTokenPairs, saveTokenCap, setTokenBanner, touchTokenMarket, updateTokenMarket } from "./db.js";
+import { fetchTokenCaps } from "./gmgn.js";
 import { alertPooledLaunch } from "./pool-alert.js";
 import { fetchAlikePools, fetchPairSwaps, pickMainV4, quoteScore } from "./v4pools.js";
 import { dexPaused, fetchDex, noteDex429 } from "./dex-feed.js";
+import { detectNow } from "./clock.js";
 import { nowSec, sleep } from "./util.js";
 
 function classify(marketCap, fallback = "unlisted") {
@@ -482,7 +484,7 @@ export function startLiveMarkets() {
   run(
     "live markets",
     () => listTokenAddresses("WHERE status IN ('live', 'thin') ORDER BY COALESCE(market_at, 0) ASC LIMIT 30"),
-    4000,
+    15000,
     { transfers: false, v4: false },
   ).then(() => {
     liveMarketStarted = false;
@@ -493,6 +495,124 @@ export function startLiveMarkets() {
     60000,
     { transfers: true },
   );
+  const caps = async () => {
+    console.log("GMGN market caps refresh live and thin tokens for rug checks");
+    let refreshed = 0;
+    let loggedAt = Date.now();
+    while (getSettings().live === "1") {
+      try {
+        const addresses = listTokenAddresses("WHERE status IN ('live', 'thin') ORDER BY COALESCE(market_at, 0) ASC LIMIT 10");
+        if (addresses.length) {
+          const rows = await readCaps(addresses);
+          const found = new Set();
+          for (const row of rows) {
+            if (!(row.marketCap > 0)) continue;
+            saveTokenCap(row.address, row.marketCap);
+            found.add(row.address);
+          }
+          for (const address of addresses) {
+            if (!found.has(address)) touchTokenMarket(address);
+          }
+          refreshed += addresses.length;
+        }
+      } catch (error) {
+        console.error("gmgn caps", error.message);
+        await sleep(1500);
+      }
+      if (Date.now() - loggedAt >= 60000) {
+        console.log(`GMGN market caps refreshed ${refreshed} live and thin tokens in the last minute`);
+        refreshed = 0;
+        loggedAt = Date.now();
+      }
+      await sleep(20);
+    }
+    liveMarketStarted = false;
+  };
+  watchFreshPools();
+}
+
+async function readCaps(addresses) {
+  return fetchTokenCaps(addresses);
+}
+
+function startCapSweep() {
+  const loop = async () => {
+    console.log("Live and thin market caps are swept so a rug is seen within a minute");
+    while (getSettings().live === "1") {
+      const startedAt = Date.now();
+      let updated = 0;
+      try {
+        const addresses = listTokenAddresses("WHERE status IN ('live', 'thin') ORDER BY COALESCE(market_at, 0) ASC");
+        for (let index = 0; index < addresses.length; ) {
+          if (getSettings().live !== "1") break;
+          if (dexPaused()) {
+            await sleep(1000);
+            continue;
+          }
+          const chunk = addresses.slice(index, index + 30);
+          index += 30;
+          const pairs = await fetchPairs(chunk);
+          const best = new Map();
+          for (const pair of pairs) {
+            const token = String(pair.baseToken?.address || "").toLowerCase();
+            if (!chunk.includes(token)) continue;
+            const cap = usableCap(pair.marketCap) || usableCap(pair.fdv);
+            if (!(cap > 0)) continue;
+            const previous = best.get(token);
+            if (!previous || (Number(pair.liquidity?.usd) || 0) > previous.liquidity) {
+              best.set(token, { cap, liquidity: Number(pair.liquidity?.usd) || 0 });
+            }
+          }
+          for (const address of chunk) {
+            const row = best.get(address);
+            if (row) {
+              saveTokenCap(address, row.cap);
+              updated += 1;
+            } else {
+              touchTokenMarket(address);
+            }
+          }
+          await sleep(280);
+        }
+        console.log(`Market cap sweep checked ${addresses.length} tokens, updated ${updated}, in ${Math.round((Date.now() - startedAt) / 1000)}s`);
+      } catch (error) {
+        console.error("cap sweep", error.message);
+      }
+      const spent = Date.now() - startedAt;
+      if (spent < 45000) await sleep(45000 - spent);
+    }
+  };
+  loop();
+}
+
+function watchFreshPools() {
+  const loop = async () => {
+    console.log("Fresh rival tokens are checked for a pool every few seconds");
+    while (true) {
+      try {
+        const since = detectNow() - 30 * 60;
+        const addresses = listTokenAddresses(
+          "WHERE status = 'unlisted' AND COALESCE(liquidity_added, 0) = 0 AND COALESCE(created_at, 0) >= ? ORDER BY created_at DESC LIMIT 30",
+          [since],
+        );
+        if (addresses.length && !dexPaused()) {
+          const pairs = await fetchPairs(addresses);
+          const pooled = new Set(
+            pairs
+              .filter((pair) => addresses.includes(String(pair.baseToken?.address || "").toLowerCase()) && pair.pairAddress)
+              .map((pair) => String(pair.baseToken.address).toLowerCase()),
+          );
+          for (const address of pooled) {
+            await rememberLaunchMarket(address, pairs.filter((pair) => String(pair.baseToken?.address || "").toLowerCase() === address));
+          }
+        }
+      } catch (error) {
+        console.error("fresh pool", error.message);
+      }
+      await sleep(3000);
+    }
+  };
+  loop();
 }
 
 async function refreshMarketsNow(addresses, options = {}) {

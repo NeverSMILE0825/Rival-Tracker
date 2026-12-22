@@ -41,6 +41,7 @@ import {
   updateSolMarket,
 } from "./db.js";
 import { notifySolLaunch, notifySolPaid, notifySolRug, notifySolStatus } from "./telegram.js";
+import { detectNow } from "./clock.js";
 import { nowSec, sleep } from "./util.js";
 
 const RPCS = ["https://solana-rpc.publicnode.com", "https://api.mainnet-beta.solana.com"];
@@ -159,7 +160,7 @@ function fetchSharedDex(url, timeout = 8000) {
     const timer = setTimeout(() => {
       dexWait.delete(id);
       reject(new Error("Dexscreener request timed out"));
-    }, timeout + 5000);
+    }, timeout + 12000);
     dexWait.set(id, { resolve, reject, timer });
     parentPort.postMessage({ type: "dexfetch", id, url, timeout });
   }).then((result) => ({
@@ -176,7 +177,7 @@ function readSharedDexFeed(url, timeout = 8000) {
     const timer = setTimeout(() => {
       dexWait.delete(id);
       reject(new Error("Dexscreener feed timed out"));
-    }, timeout + 5000);
+    }, timeout + 12000);
     dexWait.set(id, { resolve, reject, timer });
     parentPort.postMessage({ type: "dex", id, url, timeout });
   });
@@ -437,7 +438,7 @@ const pendingExit = new Map();
 let rugSweep = null;
 
 function saveExit(token, exit) {
-  const fresh = exit.blockTime > 0 && nowSec() - exit.blockTime <= 15 * 60;
+  const fresh = exit.blockTime > 0 && detectNow() - exit.blockTime <= 15 * 60;
   const alerted = exit.pool && fresh ? 0 : 1;
   const saved = saveSolRugBalance(token.address, exit.sol, exit.signature, exit.blockTime, alerted);
   if (saved) {
@@ -510,7 +511,7 @@ async function captureRuggedNow(address) {
     } catch (error) {
       console.error("solana rug balance", error.message);
     }
-    if (nowSec() - (Number(token.created_at) || 0) > 30 * 60) return;
+    if (detectNow() - (Number(token.created_at) || 0) > 30 * 60) return;
     await sleep(1000);
   }
 }
@@ -634,6 +635,47 @@ async function readSolMarket(address) {
   const list = Array.isArray(pairs) ? pairs : [];
   const pair = list.slice().sort((a, b) => (Number(b.liquidity?.usd) || 0) - (Number(a.liquidity?.usd) || 0))[0];
   if (!pair) return;
+  applySolPair(address, pair);
+}
+
+const exitRefresh = new Set();
+
+function refreshAfterExit(address) {
+  if (!address || exitRefresh.has(address)) return;
+  exitRefresh.add(address);
+  fillMarket(address)
+    .then(() => deliverSolBands())
+    .catch((error) => console.error("solana rug watch", error.message))
+    .finally(() => exitRefresh.delete(address));
+}
+
+async function readSolMarkets(mints) {
+  if (!mints.length) return;
+  let response;
+  try {
+    response = await fetchSharedDex(`https://api.dexscreener.com/tokens/v1/solana/${mints.join(",")}`, 12000);
+  } catch (error) {
+    console.error("solana markets", error.message);
+    return;
+  }
+  if (!response.ok) return;
+  const pairs = await response.json().catch(() => []);
+  const list = Array.isArray(pairs) ? pairs : [];
+  const best = new Map();
+  for (const pair of list) {
+    const mint = String(pair.baseToken?.address || "");
+    if (!mints.includes(mint)) continue;
+    const previous = best.get(mint);
+    if (!previous || (Number(pair.liquidity?.usd) || 0) > (Number(previous.liquidity?.usd) || 0)) best.set(mint, pair);
+  }
+  for (const mint of mints) {
+    const pair = best.get(mint);
+    if (!pair) continue;
+    applySolPair(mint, pair);
+  }
+}
+
+function applySolPair(address, pair) {
   const info = pair.info || {};
   const twitter = (info.socials || []).find((item) => /twitter|x\.com/i.test(`${item.type || ""} ${item.url || ""}`))?.url || "";
   const website = (info.websites || [])[0]?.url || "";
@@ -659,37 +701,31 @@ async function readSolMarket(address) {
     const token = listSolBalanceTargets().find((item) => item.address === address);
     if (token && !token.rug_lamports && token.status === "rugged") {
       if (cached) saveExit(token, cached);
-      else await captureRuggedNow(address);
+      else captureRuggedNow(address).catch((error) => console.error("solana rug balance", error.message));
     }
   }
 }
 
-const exitRefresh = new Set();
-
-function refreshAfterExit(address) {
-  if (!address || exitRefresh.has(address)) return;
-  exitRefresh.add(address);
-  fillMarket(address)
-    .then(() => deliverSolBands())
-    .catch((error) => console.error("solana rug watch", error.message))
-    .finally(() => exitRefresh.delete(address));
-}
-
 async function watchOpenMarkets() {
+  console.log("Solana market caps are checked in batches so a rug is seen within a minute");
   while (true) {
     const startedAt = Date.now();
     try {
       const mints = listSolBalanceTargets()
         .filter((token) => token.status !== "rugged")
         .map((token) => token.address);
-      for (let index = 0; index < mints.length; index += 4) {
-        await Promise.all(mints.slice(index, index + 4).map((mint) => fillMarket(mint)));
+      for (let index = 0; index < mints.length; index += 30) {
+        await readSolMarkets(mints.slice(index, index + 30));
         await deliverSolBands();
+        await sleep(220);
+      }
+      if (Date.now() - startedAt > 1000) {
+        console.log(`Solana rug watch checked ${mints.length} tokens in ${Math.round((Date.now() - startedAt) / 1000)}s`);
       }
     } catch (error) {
       console.error("solana rug watch", error.message);
     }
-    await sleep(Math.max(1000, 15000 - (Date.now() - startedAt)));
+    await sleep(Math.max(400, 8000 - (Date.now() - startedAt)));
   }
 }
 
@@ -705,13 +741,13 @@ async function publishLaunch(address, rival) {
   const settings = getSettings();
   const since = Number(settings.solSince) || 0;
   if (!String(settings.solBotToken || "").trim() || !since) return;
-  if (!launchedAt || nowSec() - launchedAt > 15 * 60 || settings.telegramAlerts !== "1" || launchedAt + 120 < since) {
+  if (!launchedAt || detectNow() - launchedAt > 15 * 60 || settings.telegramAlerts !== "1" || launchedAt + 120 < since) {
     markSolLaunchAlerted(address);
     return;
   }
   if (!markSolLaunchAlerted(address)) return;
   try {
-    const sent = await notifySolLaunch({ ...token, rival: rival.label, detected_at: nowSec() });
+    const sent = await notifySolLaunch({ ...token, rival: rival.label, detected_at: detectNow() });
     if (!sent) releaseSolLaunchAlert(address);
   } catch (error) {
     releaseSolLaunchAlert(address);
@@ -1169,7 +1205,7 @@ async function syncGmgnActivity(baseline) {
 async function deliverPaid() {
   for (const row of listUnalertedSolPaid()) {
     const paidAt = Number(row.paid_at) || 0;
-    if (paidAt && nowSec() - paidAt > 15 * 60) {
+    if (paidAt && detectNow() - paidAt > 15 * 60) {
       markSolPaidAlerted(row.fingerprint);
       continue;
     }
@@ -1269,7 +1305,7 @@ async function fillMissingRug() {
     if (!tx || !rugsPool(tx, token.address)) continue;
     const sol = postLamports(tx, token.dev);
     if (!sol) continue;
-    const fresh = row.blockTime > 0 && nowSec() - row.blockTime <= 15 * 60;
+    const fresh = row.blockTime > 0 && detectNow() - row.blockTime <= 15 * 60;
     saveSolRugBalance(token.address, sol, row.signature, row.blockTime || 0, fresh ? 0 : 1);
     return;
   }
@@ -1280,13 +1316,13 @@ async function deliverRugs() {
   for (const token of listSolBalanceTargets()) {
     if (!token.rug_lamports || Number(token.rug_alerted)) continue;
     const at = Number(token.rug_at) || 0;
-    if (!at || nowSec() - at > 15 * 60) {
+    if (!at || detectNow() - at > 15 * 60) {
       markSolRugAlerted(token.address);
       continue;
     }
     if (!markSolRugAlerted(token.address)) continue;
     try {
-      const sent = await notifySolRug({ ...token, detected_at: nowSec() });
+      const sent = await notifySolRug({ ...token, detected_at: detectNow() });
       if (!sent) releaseSolRugAlert(token.address);
     } catch (error) {
       releaseSolRugAlert(token.address);
@@ -1307,13 +1343,13 @@ async function deliverSolBands() {
 async function sendSolBand(row, band, at, since, settings) {
   const claim = band === "thin" ? markSolThinAlerted : markSolCapRugAlerted;
   const release = band === "thin" ? releaseSolThinAlert : releaseSolCapRugAlert;
-  if (settings.telegramAlerts !== "1" || !since || at + 120 < since || nowSec() - at > 15 * 60) {
+  if (settings.telegramAlerts !== "1" || !since || at + 120 < since || detectNow() - at > 15 * 60) {
     claim(row.address);
     return;
   }
   if (!claim(row.address)) return;
   try {
-    const sent = await notifySolStatus({ ...row, detected_at: nowSec() }, band);
+    const sent = await notifySolStatus({ ...row, detected_at: detectNow() }, band);
     if (!sent) release(row.address);
   } catch (error) {
     release(row.address);

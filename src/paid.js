@@ -14,6 +14,7 @@ import {
 import { ensureRivalToken, relateToken } from "./relate.js";
 import { notifyPaid } from "./telegram.js";
 import { fetchDex, readDexFeed } from "./dex-feed.js";
+import { detectNow } from "./clock.js";
 import { nowSec, sleep } from "./util.js";
 
 const ORDER_GAP_MS = 1100;
@@ -66,7 +67,7 @@ function stagePaid(address, event, hints) {
     return;
   }
   const paidAt = Number(event.paidAt) || 0;
-  if (!paidAt || nowSec() - paidAt > 180) return;
+  if (!paidAt || detectNow() - paidAt > 180) return;
   const waiting = pendingPaid.get(key) || [];
   if (!waiting.some((item) => item.fingerprint === event.fingerprint)) waiting.push(event);
   pendingPaid.set(key, waiting.slice(-8));
@@ -131,7 +132,7 @@ function ensureBaseline() {
   const settings = getSettings();
   const saved = Number(settings.paidBaseline);
   if (saved) return saved;
-  const now = nowSec();
+  const now = detectNow();
   saveSettings({ paidBaseline: String(now) });
   return now;
 }
@@ -522,7 +523,7 @@ async function deliverAlerts() {
   const rows = listUnalertedPaid();
   for (const row of rows) {
     const paidAt = Number(row.paid_at) || 0;
-    if (paidAt && nowSec() - paidAt > 180) {
+    if (paidAt && detectNow() - paidAt > 180) {
       markPaidAlerted(row.fingerprint);
       continue;
     }

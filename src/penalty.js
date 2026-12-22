@@ -11,6 +11,7 @@ import {
 } from "./db.js";
 import { notifyPenalty } from "./telegram.js";
 import { fetchDex, readDexFeed } from "./dex-feed.js";
+import { detectNow } from "./clock.js";
 import { nowSec, sleep } from "./util.js";
 
 const FEEDS = [
@@ -43,7 +44,7 @@ export function startPenaltyWatch() {
 async function loop() {
   while (started) {
     try {
-      if (nowSec() - feedAt >= 30) {
+      if (nowSec() - feedAt >= 8) {
         feedAt = nowSec();
         await pullFeeds();
       }
@@ -142,7 +143,7 @@ async function inspect(job) {
     .filter((order) => order.status && order.status !== "cancelled")
     .sort((a, b) => unixTime(a.paymentTimestamp) - unixTime(b.paymentTimestamp));
   if (!info.length) return;
-  const detectedAt = nowSec();
+  const detectedAt = detectNow();
   const penalized = info.some((order) => PENALTY_STATUSES.has(order.status) || (order.status === "processing" && detectedAt - unixTime(order.paymentTimestamp) >= STUCK_SEC));
   const pair = penalized ? await tokenPair(job.chain, job.address) : null;
   const hidden = penalized ? await missingFromSearch(job.chain, job.address) : false;

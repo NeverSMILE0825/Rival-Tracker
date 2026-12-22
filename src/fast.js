@@ -6,6 +6,7 @@ import { lookupLaunch } from "./launch.js";
 import { relateToken } from "./relate.js";
 import { watchNarrative } from "./narrative.js";
 import { notifyLaunch } from "./telegram.js";
+import { detectNow } from "./clock.js";
 import { nowSec, sleep } from "./util.js";
 import { watchPaid } from "./paid.js";
 import { fetchAlikePools, pickMainV4, quoteScore } from "./v4pools.js";
@@ -113,7 +114,7 @@ async function mainV4Gate(pool, token, createdAt, siblings) {
     const created = Math.floor(Date.parse(item.creationTime || "") / 1000) || createdAt || 0;
     return Math.max(latest, created);
   }, 0);
-  const young = newest && nowSec() - newest < 45;
+  const young = newest && detectNow() - newest < 45;
   if (choice.tiedIds.length > 1 && young && choice.tiedIds.includes(mine)) return "retry";
   const winner = candidates.get(choice.id);
   if (winner && winner.fee != null && winner.fee >= 10 && young && choice.id === mine) return "retry";
@@ -136,7 +137,7 @@ async function considerPool(pool, createdAt, siblings = []) {
   const address = token.address.toLowerCase();
   if (hasEvent("launch", address)) return "skip";
   const related = await relateToken(address);
-  if (!related) return createdAt && nowSec() - createdAt > 15 * 60 ? "skip" : "retry";
+  if (!related) return createdAt && detectNow() - createdAt > 15 * 60 ? "skip" : "retry";
   if (isV4Pool(pool)) {
     const gate = await Promise.race([
       mainV4Gate(pool, address, createdAt, siblings),
@@ -177,9 +178,12 @@ async function considerPool(pool, createdAt, siblings = []) {
     void watchNarrative({ name: token.name, symbol: token.symbol, createdAt: launchedAt });
   }
   const stored = getToken(address);
-  const detectedAt = nowSec();
+  const detectedAt = detectNow();
   const pooledAt = Number(createdAt) || 0;
-  if (!pooledAt || detectedAt - pooledAt > 15 * 60) {
+  const tokenAge = Number(stored?.created_at) || launchedAt || 0;
+  const addedAt = Number(stored?.liquidity_added_at) || 0;
+  const staleToken = tokenAge && detectedAt - tokenAge > 15 * 60 && !(addedAt && detectedAt - addedAt <= 15 * 60);
+  if (!pooledAt || detectedAt - pooledAt > 15 * 60 || staleToken) {
     if (claimEvent({
       kind: "launch",
       competitorId: related.competitorId,
@@ -239,7 +243,7 @@ function drainPools() {
 
 async function pollLivePairs() {
   const settings = getSettings();
-  const since = Number(settings.fastSince) || nowSec();
+  const since = Number(settings.fastSince) || detectNow();
   if (!settings.fastSince) saveSettings({ fastSince: String(since) });
   const response = await fetchDextools("https://www.dextools.io/api/core/pool/listing/liveNew/latest?chain=ether&limit=80");
   if (!response.ok) throw new Error("Dextools live pairs did not respond");

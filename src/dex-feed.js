@@ -3,7 +3,7 @@ const inflight = new Map();
 let pauseUntil = 0;
 
 export function noteDex429() {
-  pauseUntil = Date.now() + 60000;
+  pauseUntil = Date.now() + 12000;
 }
 
 export function dexPaused() {

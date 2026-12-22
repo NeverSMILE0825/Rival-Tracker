@@ -3,15 +3,23 @@ import {
   getToken,
   linkGmgnCreator,
   listCompetitors,
+  listSolBalanceTargets,
+  listTokenAddresses,
   noteLiquidityAdded,
   rivalForCreator,
   releaseLaunchEvent,
+  saveSolCap,
+  saveTokenCap,
+  touchSolMarket,
+  touchTokenMarket,
   updateTokenMarket,
   upsertToken,
 } from "./db.js";
-import { fetchNewEthPairs } from "./gmgn.js";
+import { fetchLaunchAndCaps } from "./gmgn.js";
 import { notifyLaunch } from "./telegram.js";
-import { nowSec, sleep } from "./util.js";
+import { detectNow } from "./clock.js";
+import { sleep } from "./util.js";
+
 
 let started = false;
 let lastReadLog = 0;
@@ -41,7 +49,7 @@ function matchRival(pair, index) {
 }
 
 function savePair(pair, rival, creator) {
-  const createdAt = Number(pair.createdAt) || Number(pair.openAt) || nowSec();
+  const createdAt = Number(pair.createdAt) || Number(pair.openAt) || detectNow();
   const openAt = Number(pair.openAt) || createdAt;
   if (creator && creator !== String(rival.address || "").toLowerCase()) {
     linkGmgnCreator(creator, rival.id, createdAt);
@@ -80,9 +88,12 @@ async function consider(pair, index) {
   const token = savePair(pair, matched.rival, matched.creator);
   if (!token) return false;
   const pooledAt = Number(pair.openAt) || Number(token.liquidity_added_at) || 0;
-  const detectedAt = nowSec();
+  const detectedAt = detectNow();
   if (!pooledAt) return false;
-  if (detectedAt - pooledAt > 15 * 60) {
+  const tokenAge = Number(token.created_at) || Number(pair.createdAt) || 0;
+  const addedAt = Number(token.liquidity_added_at) || 0;
+  const staleToken = tokenAge && detectedAt - tokenAge > 15 * 60 && !(addedAt && detectedAt - addedAt <= 15 * 60);
+  if (detectedAt - pooledAt > 15 * 60 || staleToken) {
     if (claimEvent({
       kind: "launch",
       competitorId: matched.rival.id,
@@ -126,8 +137,64 @@ async function consider(pair, index) {
   return true;
 }
 
+let ethCursor = 0;
+let solCursor = 0;
+let capsLoggedAt = 0;
+let ethCaps = 0;
+let solCaps = 0;
+
+function nextSlice(list, cursor, size) {
+  if (!list.length) return { rows: [], cursor: 0 };
+  const rows = [];
+  let next = cursor % list.length;
+  for (let index = 0; index < Math.min(size, list.length); index += 1) {
+    rows.push(list[next]);
+    next = (next + 1) % list.length;
+  }
+  return { rows, cursor: next };
+}
+
 async function poll() {
-  const pairs = await fetchNewEthPairs();
+  const ethList = listTokenAddresses("WHERE status IN ('live', 'thin') ORDER BY COALESCE(market_at, 0) ASC");
+  const solList = listSolBalanceTargets()
+    .filter((token) => token.status !== "rugged")
+    .sort((a, b) => (Number(a.market_at) || 0) - (Number(b.market_at) || 0))
+    .map((token) => token.address);
+  const ethBatch = ethList.slice(0, 60);
+  const solBatch = solList.slice(0, 60);
+  const watched = await fetchLaunchAndCaps(ethBatch, solBatch);
+  const pairs = watched.pairs;
+  const seenCaps = new Set();
+  for (const row of watched.caps) {
+    const address = String(row.address || "");
+    if (!address) continue;
+    seenCaps.add(address.toLowerCase());
+    seenCaps.add(address);
+    if (!(row.marketCap > 0)) continue;
+    if (/^0x[a-f0-9]{40}$/.test(address.toLowerCase())) {
+      if (saveTokenCap(address, row.marketCap)) ethCaps += 1;
+    } else {
+      saveSolCap(address, row.marketCap);
+      if (row.marketCap <= 1e12) solCaps += 1;
+    }
+  }
+  const priced = new Set(
+    watched.caps
+      .filter((row) => row.marketCap > 0 && row.marketCap <= 1e12)
+      .map((row) => String(row.address || "").toLowerCase()),
+  );
+  for (const address of ethBatch) {
+    if (!priced.has(address.toLowerCase())) touchTokenMarket(address);
+  }
+  for (const address of solBatch) {
+    if (!priced.has(String(address).toLowerCase())) touchSolMarket(address);
+  }
+  if (Date.now() - capsLoggedAt > 60000) {
+    capsLoggedAt = Date.now();
+    console.log(`GMGN cap watch updated ${ethCaps} ETH and ${solCaps} SOL market caps in the last minute`);
+    ethCaps = 0;
+    solCaps = 0;
+  }
   const index = rivalIndex();
   if (Date.now() - lastReadLog > 60000) {
     lastReadLog = Date.now();
@@ -161,7 +228,7 @@ export function startGmgnLaunchWatch() {
         console.error("gmgn launch", error.message);
       }
       const spent = Date.now() - startedAt;
-      await sleep(Math.max(400, 2000 - spent));
+      await sleep(Math.max(200, 1000 - spent));
     }
   };
   loop();

@@ -1,12 +1,15 @@
 import { claimEvent, getToken, listCompetitors, listFundingsForDeployer, releaseLaunchEvent } from "./db.js";
 import { notifyLaunch } from "./telegram.js";
-import { nowSec } from "./util.js";
+import { detectNow } from "./clock.js";
 
 export function alertPooledLaunch(address, pooledAt, market) {
   const token = getToken(String(address || "").toLowerCase());
   const added = Number(pooledAt) || 0;
-  const detectedAt = nowSec();
+  const detectedAt = detectNow();
+  const created = Number(token?.created_at) || 0;
+  const addedAt = Number(token?.liquidity_added_at) || added;
   if (!token || !added || detectedAt - added > 15 * 60) return false;
+  if (created && detectedAt - created > 15 * 60 && !(addedAt && detectedAt - addedAt <= 15 * 60)) return false;
   const deployer = String(token.deployer || "").toLowerCase();
   const rivals = new Map(
     listCompetitors()
